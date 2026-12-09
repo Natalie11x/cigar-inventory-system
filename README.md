@@ -81,6 +81,15 @@ The primary objectives are to:
 - Confirm inventory changes before saving.
 - Prevent inventory from becoming negative.
 
+### Slice 4 – Inventory Reports
+
+- Filter transaction reports using inclusive start and end dates.
+- Summarize customer sales by product and overall.
+- Summarize owner consumption by product and overall.
+- Show inventory additions and removals.
+- Report damaged, lost, and stolen inventory quantities with their recorded reasons.
+- Export the currently filtered report, including transaction details, to CSV.
+
 ### Transaction Reason Rules
 
 | Transaction type | Reason required |
