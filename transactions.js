@@ -25,6 +25,7 @@
         quantity,
         delta,
         user,
+        employeeId,
         notes,
         damageKind
     }) {
@@ -32,6 +33,9 @@
 
         if (!product) {
             throw new Error("Product not found.");
+        }
+        if (product.active === false) {
+            throw new Error("This product is inactive.");
         }
 
         if (!supportedTypes.has(type)) {
@@ -85,6 +89,7 @@
             before,
             after,
             user: transactionUser,
+            employeeId: typeof employeeId === "string" ? employeeId : undefined,
             notes: transactionNotes,
             damageKind: type === "damage" ? damageKind : undefined,
             at: new Date().toISOString()

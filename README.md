@@ -75,8 +75,7 @@ The primary objectives are to:
 - Support inventory transfers.
 - Require reasons for damaged, lost, stolen, and transfer transactions.
 - Allow routine inventory corrections without requiring a reason.
-- Require an employee or user name for transactions.
-- Record transaction dates and times.
+- Record transaction employee/user identity, date, and time.
 - Preserve transaction history.
 - Confirm inventory changes before saving.
 - Prevent inventory from becoming negative.
@@ -104,6 +103,19 @@ The primary objectives are to:
 - Show tied leaders and clear empty states when the selected period has no matching sales.
 - Do not infer a daypart from date-only timestamps. Explain when missing or invalid timestamps cannot be placed in the selected period or when there is insufficient time-of-day data.
 - Report cigar quantities, not sales dollars.
+
+### Slice 6 – Employee PIN Login and Individual Permissions
+
+- Set up a main administrator account on first use; no employee records are preloaded.
+- Give each employee a unique 4-digit PIN, stored as a per-employee salted PBKDF2-SHA-256 hash.
+- Provide PIN login, a touch-friendly keypad, logout, employee switching, and a 1-minute inactivity timeout.
+- Assign each employee application permissions independently and enforce them in the relevant application actions.
+- Allow authorized employee managers to manage employees and only grant permissions they themselves hold.
+- Protect the main administrator from deactivation or permission changes.
+- Automatically record the signed-in employee ID and name snapshot with each transaction; existing history is retained when an employee is deactivated.
+- Never include PIN credentials in transaction history, Reports, or CSV exports.
+- Support product deactivation without deleting product or transaction records.
+- Keep authentication and permissions in browser memory/localStorage for this prototype only; this is not production access control.
 
 ### Transaction Reason Rules
 
@@ -154,7 +166,7 @@ The system uses these calculations to show how much inventory is available as co
 | GitHub | Source code repository |
 | GitHub Copilot | AI-assisted development |
 
-**Data storage:** Browser localStorage.
+**Data storage:** Browser localStorage. Employee PIN credentials are salted PBKDF2-SHA-256 hashes, not plaintext PINs.
 
 ## 7. Project Structure
 
@@ -169,6 +181,7 @@ cigar-inventory-system/
 │
 ├── index.html
 ├── app.js
+├── employee-auth.js
 ├── product.js
 ├── transactions.js
 └── README.md
@@ -178,6 +191,7 @@ cigar-inventory-system/
 
 - `index.html` – Application interface and layout.
 - `app.js` – Application logic and user interface behavior.
+- `employee-auth.js` – PIN credential hashing, employee validation, and permission definitions.
 - `product.js` – Product lookup, barcode handling, and box calculations.
 - `transactions.js` – Transaction processing, quantity validation, and inventory updates.
 - `test/scan-and-sell.test.js` – Automated application tests.
@@ -217,7 +231,13 @@ node --test
 
 Automated tests are used to verify inventory rules and application behavior.
 
-**Latest reported automated test result: 33 passed, 0 failed.**
+**Latest automated test result: 43 passed, 0 failed.**
+
+Tests cover the existing Slices 1–5 alongside Slice 6 PIN setup and verification, duplicate PIN rejection, login/logout and session timeout, individual permissions, blocked actions, administrator protections, transaction employee attribution, and preservation of historical employee identities.
+
+## 10. Authentication and Security Limitations
+
+Employee PIN authentication and permissions run entirely in the browser and are stored in localStorage. PBKDF2-SHA-256 with a random per-employee salt prevents plaintext PIN storage, but browser data and permission checks can be changed through developer tools, and a 4-digit PIN hash can be attacked offline. This implementation is a prototype, not secure shop-wide access control. Production use requires server-side authentication and authorization over HTTPS with a shared database and appropriate backup and audit controls.
 
 ### Testing Coverage
 
@@ -229,32 +249,29 @@ Automated tests are used to verify inventory rules and application behavior.
 - Inventory calculations.
 - Product and inventory operations.
 - Transaction validation.
-- Employee/user name requirements.
+- Automatic logged-in employee identity and timestamp recording.
 - Transaction reason requirements.
 - Inclusive report date filtering and empty report ranges.
 - Daily, weekly, and monthly sales-versus-owner-consumption trend totals.
 - Customer-sales-only product popularity rankings and best-selling products by date.
 - Time-of-day leaders, including ties and missing or insufficient timestamp information.
+- First administrator setup, salted PIN hashing, duplicate PIN rejection, and PIN login.
+- Logout, employee switching, inactive employees, and inactivity timeout.
+- Independent permissions, blocked unauthorized actions, and administrator protections.
+- Automatic employee identity on all transaction types and historical identity retention.
 
 ### Manual Browser Testing
 
 The following behaviors were also checked in the browser:
 
-- Adding a product.
-- Editing a product without losing its inventory quantity.
-- Calculating full boxes and remaining singles.
-- Recording customer sales without a reason.
-- Requiring an employee name for customer sales.
-- Recording owner consumption without a reason.
-- Requiring an employee name for owner consumption.
-- Recording routine inventory adjustments without a reason.
-- Blocking damaged-inventory transactions without a reason.
-- Saving transaction details in inventory history.
-- Rejecting sales that exceed available inventory.
+- First administrator setup and PIN sign-in.
+- Adding an employee with an individual permission selection.
+- Switching to an employee and confirming navigation/action access reflects assigned permissions.
+- Touch-sized login keypad and employee management layout at iPad portrait width.
 
-The automated tests passed, and the listed manual checks were performed during development. Physical barcode-scanner testing has not yet been completed.
+Automated tests cover transaction reasons and employee attribution. Physical A16 iPad and barcode-scanner hardware testing have not yet been completed.
 
-## 10. Current Limitations
+## 11. Current Limitations
 
 This application is a development prototype and has several limitations:
 
@@ -262,19 +279,21 @@ This application is a development prototype and has several limitations:
 - Data does not automatically synchronize between devices.
 - There is no centralized database.
 - Clover POS integration has not been implemented.
-- Secure user authentication and role-based access control are not yet implemented.
+- Browser-only PIN authentication and permissions can be changed through developer tools and are not production access control.
+- Four-digit PIN hashes can be attacked offline.
+- Production authentication and authorization require a server and shared database.
 - Data backups must be managed by the user.
 - The application is not approved for official shop inventory operations.
 
 Because localStorage is browser- and device-specific, using the application on another device does not automatically provide the same inventory data.
 
-## 11. Future Development
+## 12. Future Development
 
 Planned improvements include:
 
 1. Clover Station POS integration.
-2. Secure employee and manager authentication.
-3. Role-based permissions.
+2. Production-grade server-side employee and manager authentication.
+3. Server-enforced employee permissions and auditing.
 4. Centralized database storage.
 5. Synchronization across computers and iPads.
 6. Further inventory-reporting enhancements beyond the implemented reports.
@@ -285,7 +304,7 @@ Planned improvements include:
 
 Clover integration will require authorized access from the shop owner and appropriate development and security testing before deployment.
 
-## 12. Software Engineering Process
+## 13. Software Engineering Process
 
 This project uses an incremental development approach.
 
@@ -295,7 +314,7 @@ Git and GitHub are used for version control. GitHub Copilot assists with impleme
 
 Project requirements are documented in the repository's Copilot instructions and supporting Software Requirements Specification (SRS).
 
-## 13. Project Purpose
+## 14. Project Purpose
 
 This project demonstrates the application of software engineering principles, including:
 

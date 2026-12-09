@@ -4,7 +4,8 @@
     function findByBarcode(products, barcode) {
         const value = String(barcode ?? "").trim().toLowerCase();
         return products.find(
-            product => String(product.barcode ?? "").trim().toLowerCase() === value
+            product => product.active !== false &&
+                String(product.barcode ?? "").trim().toLowerCase() === value
         );
     }
 
@@ -48,7 +49,8 @@
             sku: String(fields.sku ?? "").trim(),
             qty: Number(fields.qty),
             perBox: Number(fields.perBox),
-            low: Number(fields.low ?? 5)
+            low: Number(fields.low ?? 5),
+            active: fields.active !== false
         };
 
         validateProduct(product);

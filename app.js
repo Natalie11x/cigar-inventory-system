@@ -9,7 +9,8 @@
             { id: "a3", name: "Arturo Fuente Hemingway", brand: "Arturo Fuente", barcode: "810123456003", sku: "AFH", qty: 35, perBox: 25, low: 8 },
             { id: "a4", name: "My Father Le Bijou", brand: "My Father", barcode: "810123456004", sku: "MFLB", qty: 24, perBox: 20, low: 8 }
         ],
-        transactions: []
+        transactions: [],
+        employees: []
     };
     const typeName = {
         sale: "Customer sale",
@@ -36,12 +37,16 @@
     function validateDatabase(data) {
         if (!data || !Array.isArray(data.products) ||
             (data.transactions !== undefined && data.transactions !== null &&
-                !Array.isArray(data.transactions))) {
+                !Array.isArray(data.transactions)) ||
+            (data.employees !== undefined && !Array.isArray(data.employees))) {
             throw new Error("Backup must contain a products array and a valid transactions array.");
         }
 
         if (!Array.isArray(data.transactions)) {
             data.transactions = [];
+        }
+        if (!Array.isArray(data.employees)) {
+            data.employees = [];
         }
 
         data.products.forEach(product => {
@@ -58,6 +63,21 @@
                 throw new Error("A transaction record is invalid.");
             }
         });
+        const employeeIds = new Set();
+        let mainAdminCount = 0;
+        data.employees.forEach(employee => {
+            EmployeeAuth.validateEmployee(employee);
+            if (employeeIds.has(employee.id)) {
+                throw new Error("Employee IDs must be unique.");
+            }
+            employeeIds.add(employee.id);
+            if (employee.isMainAdmin) {
+                mainAdminCount += 1;
+            }
+        });
+        if (data.employees.length && mainAdminCount !== 1) {
+            throw new Error("Employee data must contain exactly one main administrator.");
+        }
 
         return data;
     }
@@ -80,6 +100,377 @@
     let db = loadDatabase();
     let selectedSellProductId = null;
     let selectedOwnerProductId = null;
+    let activeEmployeeId = null;
+    let sessionTimer = null;
+    let authMode = "";
+    let employeeFormMode = "";
+    let employeeFormTargetId = "";
+    let historyEmployeeFilter = "";
+
+    function currentEmployee() {
+        return db.employees.find(employee =>
+            employee.id === activeEmployeeId && employee.active
+        ) || null;
+    }
+
+    function hasPermission(permission) {
+        return EmployeeAuth.hasPermission(currentEmployee(), permission);
+    }
+
+    function requirePermission(permission) {
+        if (!currentEmployee() || !hasPermission(permission)) {
+            throw new Error("You are not authorized to perform this action.");
+        }
+    }
+
+    function requirePermissions(permissions) {
+        permissions.forEach(requirePermission);
+    }
+
+    function transactionPermissions(type, delta) {
+        if (type === "sale") {
+            return ["makeSales"];
+        }
+        if (type === "owner") {
+            return ["recordOwnerUse"];
+        }
+        if (type === "restock" || type === "return") {
+            return ["addInventory"];
+        }
+        if (type === "adjustment") {
+            return delta < 0
+                ? ["inventoryCorrections", "removeInventory"]
+                : ["inventoryCorrections"];
+        }
+        if (type === "damage") {
+            return ["recordDamage"];
+        }
+        if (type === "move") {
+            return ["transferInventory"];
+        }
+        throw new Error("Unsupported transaction type.");
+    }
+
+    function applyAuthorizedTransaction(options) {
+        requirePermissions(transactionPermissions(options.type, Number(options.delta)));
+        const employee = currentEmployee();
+        return TransactionHelpers.applyTransaction({
+            ...options,
+            user: employee.name,
+            employeeId: employee.id
+        });
+    }
+
+    function resetSessionTimeout() {
+        if (sessionTimer !== null) {
+            clearTimeout(sessionTimer);
+        }
+        if (currentEmployee()) {
+            sessionTimer = setTimeout(() => logout("Your session timed out."), 60000);
+        }
+    }
+
+    function authStatus(message, isError = false) {
+        if (currentEmployee()) {
+            $("appStatus").textContent = message;
+            $("appStatus").className = isError ? "notice" : "notice success";
+            return;
+        }
+        $("authStatus").textContent = message;
+        $("authStatus").className = isError ? "notice" : "notice success";
+    }
+
+    function renderAuth() {
+        const employee = currentEmployee();
+        $("appShell").classList.toggle("hidden", !employee);
+        $("authScreen").classList.toggle("hidden", Boolean(employee));
+        if (employee) {
+            $("authPin").value = "";
+            $("setupPin").value = "";
+            $("setupPinConfirm").value = "";
+            $("currentEmployeeName").textContent = employee.name;
+            return;
+        }
+
+        $("currentEmployeeName").textContent = "";
+        const mainAdmin = db.employees.find(item => item.isMainAdmin);
+        authMode = mainAdmin ? "login" : "setup";
+        $("firstAdminSetup").classList.toggle("hidden", authMode !== "setup");
+        $("employeeLogin").classList.toggle("hidden", authMode !== "login");
+        $("authPin").value = "";
+        $("setupPin").value = "";
+        $("setupPinConfirm").value = "";
+        authStatus(authMode === "login"
+            ? "Enter your employee PIN to continue."
+            : "Set up the administrator account.");
+    }
+
+    function logout(message = "") {
+        if (sessionTimer !== null) {
+            clearTimeout(sessionTimer);
+            sessionTimer = null;
+        }
+        activeEmployeeId = null;
+        renderAuth();
+        authStatus(message || "Enter your employee PIN to continue.");
+    }
+
+    function pagePermissions(page) {
+        const required = {
+            dashboard: ["viewInventory"],
+            sell: ["makeSales"],
+            owner: ["recordOwnerUse"],
+            inventory: ["viewInventory"],
+            transaction: [],
+            history: ["viewHistory"],
+            reports: ["viewReports"],
+            employees: ["manageEmployees"],
+            settings: ["accessSettings"]
+        }[page];
+        if (!required) {
+            return false;
+        }
+        if (page === "transaction") {
+            return hasPermission("lookupProducts") && [
+                "addInventory",
+                "removeInventory",
+                "recordDamage",
+                "inventoryCorrections",
+                "transferInventory"
+            ].some(hasPermission);
+        }
+        return required.every(hasPermission);
+    }
+
+    function renderEmployees() {
+        requirePermission("manageEmployees");
+        const employee = currentEmployee();
+        $("employeeRows").innerHTML = db.employees.map(item => {
+            const permissions = EmployeeAuth.PERMISSIONS
+                .filter(permission => item.isMainAdmin || item.permissions[permission.id])
+                .map(permission => permission.label);
+            const transactionCount = db.transactions.filter(transaction =>
+                transaction.employeeId
+                    ? transaction.employeeId === item.id
+                    : transaction.user === item.name
+            ).length;
+            const canEditPermissions = !item.isMainAdmin &&
+                employee.id !== item.id &&
+                hasPermission("changeEmployeePermissions");
+            const canChangePin = hasPermission("changeEmployeePins") &&
+                (!item.isMainAdmin || employee.isMainAdmin);
+            const canDeactivate = !item.isMainAdmin && hasPermission("manageEmployees");
+            const actions = [
+                canEditPermissions
+                    ? `<button class="secondary" data-employee-action="edit" data-id="${esc(item.id)}">Edit</button>`
+                    : "",
+                canChangePin
+                    ? `<button class="secondary" data-employee-action="pin" data-id="${esc(item.id)}">Reset PIN</button>`
+                    : "",
+                canDeactivate
+                    ? `<button class="secondary" data-employee-action="toggle-active" data-id="${esc(item.id)}">${item.active ? "Deactivate" : "Reactivate"}</button>`
+                    : ""
+            ].filter(Boolean).join("");
+            return `<tr><td><b>${esc(item.name)}</b>${item.isMainAdmin ? '<br><span class="pill">MAIN ADMIN</span>' : ""}</td><td class="employee-status">${item.active ? "Active" : "Inactive"}</td><td>${permissions.length ? esc(permissions.join(", ")) : "No permissions"}</td><td>${transactionCount}</td><td><div class="actions">${actions || "—"}</div></td></tr>`;
+        }).join("") || '<tr><td colspan="5" class="empty">No employees found.</td></tr>';
+        $("addEmployeeButton").classList.toggle(
+            "hidden",
+            !hasPermission("manageEmployees") ||
+                !hasPermission("changeEmployeePins") ||
+                !hasPermission("changeEmployeePermissions")
+        );
+    }
+
+    function showEmployeeFormStatus(message, isError = false) {
+        const status = $("employeeFormStatus");
+        status.textContent = message;
+        status.className = isError ? "notice" : "notice success";
+    }
+
+    function openEmployeeDialog(mode, employee = null) {
+        requirePermission("manageEmployees");
+        employeeFormMode = mode;
+        employeeFormTargetId = employee ? employee.id : "";
+        $("employeeForm").reset();
+        $("employeeFormStatus").className = "notice hidden";
+        $("employeeDialogTitle").textContent = mode === "add"
+            ? "Add employee"
+            : mode === "pin"
+                ? `Reset PIN for ${employee.name}`
+                : `Edit ${employee.name}`;
+        $("employeeName").value = employee ? employee.name : "";
+        $("employeeName").readOnly = mode === "pin";
+        $("employeePinFields").classList.toggle("hidden", mode === "edit");
+        $("employeePermissionFields").classList.toggle("hidden", mode === "pin");
+        $("employeePin").required = mode !== "edit";
+        $("employeePinConfirm").required = mode !== "edit";
+        $("employeePermissions").innerHTML = "";
+
+        if (mode === "edit") {
+            requirePermission("changeEmployeePermissions");
+            if (!employee || employee.isMainAdmin || employee.id === currentEmployee().id) {
+                throw new Error("You cannot change these employee permissions.");
+            }
+        }
+        if (mode === "edit" || mode === "add") {
+            const groups = new Map();
+            EmployeeAuth.PERMISSIONS.forEach(permission => {
+                if (!hasPermission(permission.id)) {
+                    return;
+                }
+                const permissions = groups.get(permission.group) || [];
+                permissions.push(permission);
+                groups.set(permission.group, permissions);
+            });
+            $("employeePermissions").innerHTML = [...groups.entries()].map(([group, permissions]) =>
+                `<fieldset><legend>${esc(group)}</legend>${permissions.map(permission =>
+                    `<label><input type="checkbox" data-permission="${permission.id}"${mode === "edit" && employee.permissions[permission.id] ? " checked" : ""}><span>${esc(permission.label)}</span></label>`
+                ).join("")}</fieldset>`
+            ).join("");
+        }
+
+        if (mode === "pin") {
+            requirePermission("changeEmployeePins");
+            if (employee.isMainAdmin && !currentEmployee().isMainAdmin) {
+                throw new Error("Only the main administrator may reset the administrator PIN.");
+            }
+        } else if (mode === "add") {
+            requirePermission("changeEmployeePins");
+            requirePermission("changeEmployeePermissions");
+        }
+        $("employeeDialog").showModal();
+    }
+
+    $("addEmployeeButton").addEventListener("click", () => {
+        try {
+            openEmployeeDialog("add");
+        } catch (error) {
+            authStatus(error.message, true);
+        }
+    });
+    $("cancelEmployee").addEventListener("click", () => $("employeeDialog").close());
+    $("employeeDialog").addEventListener("close", () => {
+        $("employeePin").value = "";
+        $("employeePinConfirm").value = "";
+    });
+    $("employeeRows").addEventListener("click", event => {
+        const button = event.target.closest("button[data-employee-action]");
+        if (!button) {
+            return;
+        }
+        const employee = db.employees.find(item => item.id === button.dataset.id);
+        if (!employee) {
+            return;
+        }
+        try {
+            if (button.dataset.employeeAction === "edit") {
+                openEmployeeDialog("edit", employee);
+            } else if (button.dataset.employeeAction === "pin") {
+                openEmployeeDialog("pin", employee);
+            } else if (button.dataset.employeeAction === "toggle-active") {
+                requirePermission("manageEmployees");
+                if (employee.isMainAdmin) {
+                    throw new Error("The main administrator cannot be deactivated.");
+                }
+                employee.active = !employee.active;
+                employee.updatedAt = new Date().toISOString();
+                if (save()) {
+                    authStatus(`${employee.name} ${employee.active ? "reactivated" : "deactivated"}.`);
+                }
+            }
+        } catch (error) {
+            authStatus(error.message, true);
+        }
+    });
+    $("employeePin").addEventListener("input", () => {
+        $("employeePin").value = $("employeePin").value.replace(/\D/g, "").slice(0, EmployeeAuth.PIN_LENGTH);
+    });
+    $("employeePinConfirm").addEventListener("input", () => {
+        $("employeePinConfirm").value = $("employeePinConfirm").value.replace(/\D/g, "").slice(0, EmployeeAuth.PIN_LENGTH);
+    });
+    $("employeeForm").addEventListener("submit", async event => {
+        event.preventDefault();
+        try {
+            requirePermission("manageEmployees");
+            const name = $("employeeName").value.trim();
+            if (!name) {
+                throw new Error("Enter an employee name.");
+            }
+            const target = db.employees.find(item => item.id === employeeFormTargetId);
+            if (employeeFormMode !== "add" && !target) {
+                throw new Error("The selected employee could not be found.");
+            }
+
+            if (employeeFormMode === "edit") {
+                requirePermission("changeEmployeePermissions");
+                if (target.isMainAdmin || target.id === currentEmployee().id) {
+                    throw new Error("You cannot change these employee permissions.");
+                }
+                const permissions = { ...target.permissions };
+                $("employeePermissions").querySelectorAll("[data-permission]").forEach(input => {
+                    const permission = input.dataset.permission;
+                    if (!hasPermission(permission)) {
+                        throw new Error("You cannot assign a permission you do not have.");
+                    }
+                    permissions[permission] = input.checked;
+                });
+                target.name = name;
+                target.permissions = permissions;
+                target.updatedAt = new Date().toISOString();
+            } else {
+                requirePermission("changeEmployeePins");
+                requirePermission("changeEmployeePermissions");
+                const pin = $("employeePin").value;
+                if (!EmployeeAuth.validatePin(pin)) {
+                    throw new Error(`PIN must contain exactly ${EmployeeAuth.PIN_LENGTH} digits.`);
+                }
+                if (pin !== $("employeePinConfirm").value) {
+                    throw new Error("PIN entries do not match.");
+                }
+                for (const existing of db.employees) {
+                    if (existing.id === employeeFormTargetId) {
+                        continue;
+                    }
+                    if (await EmployeeAuth.verifyPin(pin, existing.pin)) {
+                        throw new Error("That PIN is already assigned to an employee.");
+                    }
+                }
+
+                if (employeeFormMode === "pin") {
+                    if (target.isMainAdmin && !currentEmployee().isMainAdmin) {
+                        throw new Error("Only the main administrator may reset the administrator PIN.");
+                    }
+                    target.pin = await EmployeeAuth.createPinCredential(pin);
+                    target.updatedAt = new Date().toISOString();
+                } else {
+                    const now = new Date().toISOString();
+                    const permissions = EmployeeAuth.emptyPermissions();
+                    $("employeePermissions").querySelectorAll("[data-permission]").forEach(input => {
+                        permissions[input.dataset.permission] = input.checked;
+                    });
+                    db.employees.push({
+                        id: crypto.randomUUID(),
+                        name,
+                        active: true,
+                        isMainAdmin: false,
+                        pin: await EmployeeAuth.createPinCredential(pin),
+                        permissions,
+                        createdAt: now,
+                        updatedAt: now
+                    });
+                }
+            }
+
+            if (save()) {
+                $("employeePin").value = "";
+                $("employeePinConfirm").value = "";
+                $("employeeDialog").close();
+                authStatus("Employee details saved.");
+            }
+        } catch (error) {
+            showEmployeeFormStatus(error.message, true);
+        }
+    });
 
     function save() {
         try {
@@ -100,6 +491,10 @@
     }
 
     function go(page) {
+        if (!pagePermissions(page)) {
+            authStatus("You are not authorized to open that screen.", true);
+            return false;
+        }
         document.querySelectorAll(".page").forEach(section => {
             section.classList.toggle("active", section.id === page);
         });
@@ -109,43 +504,235 @@
         if (page === "transaction") {
             fillSelect();
         }
+        if (page === "employees") {
+            renderEmployees();
+        }
+        resetSessionTimeout();
+        return true;
     }
 
     document.querySelectorAll("#nav button").forEach(button => {
-        button.addEventListener("click", () => go(button.dataset.page));
+        button.addEventListener("click", () => {
+            try {
+                go(button.dataset.page);
+            } catch (error) {
+                authStatus(error.message, true);
+            }
+        });
     });
     $("today").textContent = new Date().toLocaleDateString();
+    $("logoutButton").addEventListener("click", () => logout());
+    $("switchEmployeeButton").addEventListener("click", () => logout("Choose an employee and enter their PIN."));
+    $("authPin").addEventListener("input", () => {
+        $("authPin").value = $("authPin").value.replace(/\D/g, "").slice(0, EmployeeAuth.PIN_LENGTH);
+    });
+    $("authPin").addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            $("loginButton").click();
+        }
+    });
+    for (let digit = 0; digit <= 9; digit += 1) {
+        $(`authKey${digit}`).addEventListener("click", () => {
+            const input = $("authPin");
+            if (input.value.length < EmployeeAuth.PIN_LENGTH) {
+                input.value += String(digit);
+            }
+        });
+    }
+    $("authKeyDelete").addEventListener("click", () => {
+        $("authPin").value = $("authPin").value.slice(0, -1);
+    });
+    $("authKeyClear").addEventListener("click", () => {
+        $("authPin").value = "";
+    });
+    $("loginButton").addEventListener("click", async event => {
+        event.preventDefault();
+        if (!EmployeeAuth.validatePin($("authPin").value)) {
+            authStatus(`Enter your ${EmployeeAuth.PIN_LENGTH}-digit PIN.`, true);
+            return;
+        }
+
+        try {
+            const candidates = db.employees.filter(employee => employee.active);
+            let employee = null;
+            for (const candidate of candidates) {
+                if (await EmployeeAuth.verifyPin($("authPin").value, candidate.pin)) {
+                    employee = candidate;
+                    break;
+                }
+            }
+            if (!employee) {
+                $("authPin").value = "";
+                authStatus("Invalid PIN or inactive employee.", true);
+                return;
+            }
+
+            activeEmployeeId = employee.id;
+            $("authPin").value = "";
+            renderAuth();
+            render();
+            resetSessionTimeout();
+            const firstPage = [
+                "dashboard", "sell", "owner", "inventory", "transaction",
+                "history", "reports", "employees", "settings"
+            ].find(pagePermissions);
+            if (firstPage) {
+                go(firstPage);
+            }
+        } catch (error) {
+            authStatus(error.message, true);
+        }
+    });
+    $("firstAdminForm").addEventListener("submit", async event => {
+        event.preventDefault();
+        if (db.employees.length) {
+            authStatus("Administrator setup has already been completed.", true);
+            renderAuth();
+            return;
+        }
+
+        const name = $("firstAdminName").value.trim();
+        const pin = $("setupPin").value;
+        if (!name) {
+            authStatus("Enter the administrator's name.", true);
+            return;
+        }
+        if (!EmployeeAuth.validatePin(pin)) {
+            authStatus(`PIN must contain exactly ${EmployeeAuth.PIN_LENGTH} digits.`, true);
+            return;
+        }
+        if (pin !== $("setupPinConfirm").value) {
+            authStatus("PIN entries do not match.", true);
+            return;
+        }
+
+        try {
+            const now = new Date().toISOString();
+            const employee = {
+                id: crypto.randomUUID(),
+                name,
+                active: true,
+                isMainAdmin: true,
+                pin: await EmployeeAuth.createPinCredential(pin),
+                permissions: Object.fromEntries(
+                    EmployeeAuth.PERMISSIONS.map(permission => [permission.id, true])
+                ),
+                createdAt: now,
+                updatedAt: now
+            };
+            db.employees.push(employee);
+            activeEmployeeId = employee.id;
+            if (save()) {
+                authStatus("Administrator account created.");
+                go("dashboard");
+            }
+        } catch (error) {
+            authStatus(error.message, true);
+        }
+    });
+    for (const id of ["setupPin", "setupPinConfirm"]) {
+        $(id).addEventListener("input", () => {
+            $(id).value = $(id).value.replace(/\D/g, "").slice(0, EmployeeAuth.PIN_LENGTH);
+        });
+    }
+    document.addEventListener("pointerdown", resetSessionTimeout);
+    document.addEventListener("keydown", resetSessionTimeout);
+    document.addEventListener("touchstart", resetSessionTimeout);
 
     function render() {
+        if (!currentEmployee()) {
+            renderAuth();
+            return;
+        }
+
+        renderAuth();
+        document.querySelectorAll("#nav button").forEach(button => {
+            button.classList.toggle("hidden", !pagePermissions(button.dataset.page));
+        });
+        $("addProductBtn").classList.toggle("hidden", !hasPermission("addProducts"));
+        $("exportProducts").disabled =
+            !hasPermission("viewInventory") || !hasPermission("exportCsv");
+        $("exportHistory").disabled =
+            !hasPermission("viewHistory") || !hasPermission("exportCsv");
+        $("exportReport").disabled =
+            !hasPermission("viewReports") || !hasPermission("exportCsv");
+        ["backup", "restoreBtn", "reset"].forEach(id => {
+            $(id).disabled = !hasPermission("accessSettings");
+        });
+        $("sellBarcode").disabled = !hasPermission("lookupProducts");
+        $("ownerBarcode").disabled = !hasPermission("lookupProducts");
+        $("scanInput").disabled = !hasPermission("lookupProducts");
         const total = db.products.reduce((sum, product) => sum + product.qty, 0);
         const boxTotal = db.products.reduce(
             (sum, product) => sum + Math.floor(product.qty / product.perBox),
             0
         );
         const low = db.products.filter(product => product.qty <= product.low);
-
-        $("sTotal").textContent = total.toLocaleString();
-        $("sProducts").textContent = db.products.length;
-        $("sBoxes").textContent = boxTotal;
-        $("sLow").textContent = low.length;
-        $("lowList").innerHTML = low.length
-            ? low.map(product =>
-                `<p>${esc(product.name)} <span class="pill ${product.qty === 0 ? "red" : "warn"}">LOW STOCK · ${product.qty} left</span></p>`
-            ).join("")
-            : '<p class="muted">No low-stock products.</p>';
-        $("recentList").innerHTML = db.transactions.slice(0, 5).map(transaction =>
-            `<p><b>${esc(transaction.productName)}</b><br><small class="muted">${esc(typeName[transaction.type] || transaction.type)} · ${signed(transaction)} · ${new Date(transaction.at).toLocaleString()}</small></p>`
-        ).join("") || '<p class="muted">No activity recorded.</p>';
-        $("overview").innerHTML = db.products.map(product => {
-            const [fullBoxes, singles] = boxes(product);
-            const width = Math.min(100, product.qty / Math.max(product.perBox * 5, 1) * 100);
-            return `<div style="margin:12px 0"><div class="row"><b>${esc(product.name)}</b><span style="text-align:right">${product.qty} cigars · ${fullBoxes} boxes + ${singles} singles</span></div><div class="bar"><span style="width:${width}%"></span></div></div>`;
-        }).join("") || '<p class="empty">No products added yet.</p>';
+        if (hasPermission("viewInventory")) {
+            $("sTotal").textContent = total.toLocaleString();
+            $("sProducts").textContent = db.products.length;
+            $("sBoxes").textContent = boxTotal;
+            $("sLow").textContent = low.length;
+            $("lowList").innerHTML = low.length
+                ? low.map(product =>
+                    `<p>${esc(product.name)} <span class="pill ${product.qty === 0 ? "red" : "warn"}">LOW STOCK · ${product.qty} left</span></p>`
+                ).join("")
+                : '<p class="muted">No low-stock products.</p>';
+            $("overview").innerHTML = db.products.map(product => {
+                const [fullBoxes, singles] = boxes(product);
+                const width = Math.min(100, product.qty / Math.max(product.perBox * 5, 1) * 100);
+                return `<div style="margin:12px 0"><div class="row"><b>${esc(product.name)}</b><span style="text-align:right">${product.qty} cigars · ${fullBoxes} boxes + ${singles} singles</span></div><div class="bar"><span style="width:${width}%"></span></div></div>`;
+            }).join("") || '<p class="empty">No products added yet.</p>';
+        } else {
+            ["sTotal", "sProducts", "sBoxes", "sLow"].forEach(id => {
+                $(id).textContent = "—";
+            });
+            $("lowList").innerHTML = "";
+            $("overview").innerHTML = "";
+        }
+        $("recentList").innerHTML = hasPermission("viewHistory")
+            ? db.transactions.slice(0, 5).map(transaction =>
+                `<p><b>${esc(transaction.productName)}</b><br><small class="muted">${esc(typeName[transaction.type] || transaction.type)} · ${signed(transaction)} · ${new Date(transaction.at).toLocaleString()}</small></p>`
+            ).join("") || '<p class="muted">No activity recorded.</p>'
+            : "";
 
         renderProducts();
-        renderHistory();
-        renderReports();
-        renderTodaySales();
+        if (hasPermission("viewHistory")) {
+            renderHistory();
+        } else {
+            $("historyRows").innerHTML = "";
+        }
+        if (hasPermission("viewReports")) {
+            renderReports();
+        } else {
+            $("reportStatus").textContent = "You do not have permission to view reports.";
+            [
+                "reportTrendChart", "reportPopularRows", "reportBestSellerRows",
+                "reportSalesRows", "reportOwnerRows", "reportAdditionRows",
+                "reportRemovalRows", "reportDamageRows", "productReport"
+            ].forEach(id => {
+                $(id).innerHTML = "";
+            });
+            [
+                "rSales", "rOwner", "rAdditions", "rRemovals", "rRestock",
+                "rAdjust", "rDamaged", "rLost", "rStolen", "rUnspecifiedDamage",
+                "reportPopularProduct", "reportPopularQuantity", "reportDayPartStatus"
+            ].forEach(id => {
+                $(id).textContent = "";
+            });
+            $("exportReport").disabled = true;
+            $("exportProducts").disabled = true;
+        }
+        if (hasPermission("makeSales")) {
+            renderTodaySales();
+        } else {
+            $("todaySales").textContent = "";
+        }
+        if (document.getElementById("employees").classList.contains("active") &&
+            hasPermission("manageEmployees")) {
+            renderEmployees();
+        }
         renderDailySummary();
         if (selectedSellProductId) {
             const selectedProduct = db.products.find(
@@ -178,8 +765,12 @@
     function displaySellProduct(product) {
         selectedSellProductId = product ? product.id : null;
         $("sellProductName").textContent = product ? product.name : "No product selected.";
-        $("sellAvailableStock").textContent = product ? String(product.qty) : "—";
-        $("sellButton").disabled = !product;
+        $("sellAvailableStock").textContent = product
+            ? (hasPermission("viewInventory") ? String(product.qty) : "Restricted")
+            : "—";
+        $("sellButton").disabled = !product ||
+            !hasPermission("makeSales") ||
+            !hasPermission("lookupProducts");
     }
 
     function displayOwnerProduct(product, notFound) {
@@ -187,30 +778,40 @@
         $("ownerProductName").textContent = product
             ? product.name
             : (notFound ? "Product not found" : "No product selected.");
-        $("ownerAvailableStock").textContent = product ? String(product.qty) : "—";
-        $("ownerUseButton").disabled = !product;
+        $("ownerAvailableStock").textContent = product
+            ? (hasPermission("viewInventory") ? String(product.qty) : "Restricted")
+            : "—";
+        $("ownerUseButton").disabled = !product ||
+            !hasPermission("recordOwnerUse") ||
+            !hasPermission("lookupProducts");
     }
 
     function findProductByBarcode(barcode) {
         return ProductHelpers.findByBarcode(db.products, barcode);
     }
 
-    function applyInventoryReduction(product, quantity, type, user) {
+    function applyInventoryReduction(product, quantity, type) {
         if (!TransactionHelpers.validateQuantity(quantity)) {
             throw new Error("Enter a whole-number quantity greater than zero.");
         }
 
-        return TransactionHelpers.applyTransaction({
+        return applyAuthorizedTransaction({
             products: db.products,
             transactions: db.transactions,
             productId: product.id,
             type,
             quantity,
-            user
+            delta: -Number(quantity)
         });
     }
 
     function lookupSellBarcode() {
+        try {
+            requirePermission("lookupProducts");
+        } catch (error) {
+            setSellMessage(error.message, false);
+            return;
+        }
         const barcode = $("sellBarcode").value.trim();
         if (!barcode) {
             displaySellProduct(null);
@@ -236,6 +837,12 @@
     }
 
     function lookupOwnerBarcode() {
+        try {
+            requirePermission("lookupProducts");
+        } catch (error) {
+            setOwnerUseMessage(error.message, false);
+            return;
+        }
         const barcode = $("ownerBarcode").value.trim();
         if (!barcode) {
             displayOwnerProduct(null);
@@ -264,6 +871,11 @@
     }
 
     function renderDailySummary() {
+        if (!hasPermission("viewInventory")) {
+            $("dailySalesTotal").textContent = "—";
+            $("dailyOwnerTotal").textContent = "—";
+            return;
+        }
         const todaysTransactions = TransactionHelpers.getTodaysTransactions(db.transactions);
         const totalForType = type => todaysTransactions
             .filter(transaction => transaction.type === type)
@@ -278,6 +890,10 @@
     }
 
     function renderProducts() {
+        if (!hasPermission("viewInventory")) {
+            $("productRows").innerHTML = "";
+            return;
+        }
         const query = $("search").value.toLowerCase();
         const filter = $("stockFilter").value;
         const products = db.products.filter(product => {
@@ -295,18 +911,53 @@
 
         $("productRows").innerHTML = products.map(product => {
             const [fullBoxes, singles] = boxes(product);
-            return `<tr><td><b>${esc(product.name)}</b><br><small class="muted">${esc(product.brand)}</small></td><td>${esc(product.barcode || "—")}<br>${esc(product.sku || "")}</td><td><b>${product.qty}</b> ${product.qty <= product.low ? '<span class="pill warn">LOW STOCK</span>' : ""}</td><td>${product.perBox}</td><td>${fullBoxes}</td><td>${singles}</td><td><div class="actions"><button class="secondary" data-action="edit" data-id="${esc(product.id)}">Edit</button><button class="secondary" data-action="record" data-id="${esc(product.id)}">Record</button></div></td></tr>`;
+            const actions = [
+                hasPermission("editProducts")
+                    ? `<button class="secondary" data-action="edit" data-id="${esc(product.id)}">Edit</button>`
+                    : "",
+                pagePermissions("transaction")
+                    ? `<button class="secondary" data-action="record" data-id="${esc(product.id)}">Record</button>`
+                    : "",
+                hasPermission("deactivateProducts")
+                    ? `<button class="secondary" data-action="toggle-active" data-id="${esc(product.id)}">${product.active === false ? "Reactivate" : "Deactivate"}</button>`
+                    : ""
+            ].join("");
+            return `<tr><td><b>${esc(product.name)}</b><br><small class="muted">${esc(product.brand)}</small>${product.active === false ? '<br><span class="pill warn">INACTIVE</span>' : ""}</td><td>${esc(product.barcode || "—")}<br>${esc(product.sku || "")}</td><td><b>${product.qty}</b> ${product.qty <= product.low ? '<span class="pill warn">LOW STOCK</span>' : ""}</td><td>${product.perBox}</td><td>${fullBoxes}</td><td>${singles}</td><td><div class="actions">${actions}</div></td></tr>`;
         }).join("") || '<tr><td colspan="7" class="empty">No matching products.</td></tr>';
     }
 
     function fillSelect() {
         const previousId = $("txProduct").value;
-        $("txProduct").innerHTML = db.products.map(product =>
+        const activeProducts = db.products.filter(product => product.active !== false);
+        $("txProduct").innerHTML = activeProducts.map(product =>
             `<option value="${esc(product.id)}">${esc(product.name)} (${product.qty})</option>`
         ).join("");
 
-        if (db.products.some(product => product.id === previousId)) {
+        if (activeProducts.some(product => product.id === previousId)) {
             $("txProduct").value = previousId;
+        }
+        const transactionTypes = [
+            { value: "sale", label: "Customer sale", permission: "makeSales" },
+            { value: "owner", label: "Owner consumption", permission: "recordOwnerUse" },
+            { value: "adjustment", label: "Inventory adjustment", permission: "inventoryCorrections" },
+            { value: "damage", label: "Damaged / lost / stolen", permission: "recordDamage" },
+            { value: "restock", label: "Restock / received", permission: "addInventory" },
+            { value: "return", label: "Customer return", permission: "addInventory" },
+            { value: "move", label: "Moved / transfer out", permission: "transferInventory" }
+        ].filter(item => hasPermission(item.permission));
+        $("txType").innerHTML = transactionTypes.map(item =>
+            `<option value="${item.value}">${item.label}</option>`
+        ).join("") || '<option value="">No authorized transaction types</option>';
+        if (transactionTypes.some(item => item.value === $("txType").value)) {
+            const selectedType = $("txType").value;
+            $("txType").value = selectedType;
+        } else if (transactionTypes.length) {
+            $("txType").value = transactionTypes[0].value;
+        }
+        $("saveTx").disabled = !transactionTypes.length || !activeProducts.length;
+        const removeDirection = $("adjustmentDirection").querySelector?.('option[value="remove"]');
+        if (removeDirection) {
+            removeDirection.disabled = !hasPermission("removeInventory");
         }
         preview();
     }
@@ -352,10 +1003,18 @@
             return;
         }
 
+        try {
+            requirePermission("lookupProducts");
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
         const product = ProductHelpers.findByBarcode(db.products, value) ||
             db.products.find(item =>
-                String(item.sku ?? "").toLowerCase() === value ||
-                item.name.toLowerCase().includes(value)
+                item.active !== false && (
+                    String(item.sku ?? "").toLowerCase() === value ||
+                    item.name.toLowerCase().includes(value)
+                )
             );
         if (!product) {
             alert("No matching product. Add it to the catalog first.");
@@ -371,7 +1030,6 @@
         const product = db.products.find(item => item.id === $("txProduct").value);
         const type = $("txType").value;
         const quantity = Number($("txQty").value);
-        const user = $("txUser").value.trim();
         const notes = $("txNotes").value.trim();
         const damageKind = $("damageKind").value;
 
@@ -381,10 +1039,6 @@
         }
         if (!TransactionHelpers.validateQuantity(quantity)) {
             alert("Enter a whole-number quantity greater than zero.");
-            return;
-        }
-        if (!user) {
-            alert("Enter the employee or manager name.");
             return;
         }
         const requiresReason = ["damage", "move"].includes(type);
@@ -405,24 +1059,30 @@
         const inventoryChange = delta === undefined
             ? (["restock", "return"].includes(type) ? quantity : -quantity)
             : delta;
+        try {
+            requirePermissions(transactionPermissions(type, inventoryChange));
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
+        const employee = currentEmployee();
         const confirmation = `${typeName[type]}: ${product.name}\\n` +
             `Change: ${inventoryChange > 0 ? "+" : ""}${inventoryChange} cigars\\n` +
             `New balance: ${product.qty + inventoryChange}\\n` +
-            `Recorded by: ${user}`;
+            `Recorded by: ${employee.name}`;
         if (["adjustment", "damage", "move"].includes(type) &&
             !confirm(`${confirmation}\\n\\nConfirm this inventory change?`)) {
             return;
         }
 
         try {
-            TransactionHelpers.applyTransaction({
+            applyAuthorizedTransaction({
                 products: db.products,
                 transactions: db.transactions,
                 productId: product.id,
                 type,
                 quantity,
                 delta,
-                user,
                 notes,
                 damageKind
             });
@@ -461,9 +1121,8 @@
         }
 
         const quantity = Number($("sellQuantity").value);
-        const user = $("sellUser").value.trim();
         try {
-            applyInventoryReduction(product, quantity, "sale", user);
+            applyInventoryReduction(product, quantity, "sale");
         } catch (error) {
             setSellMessage(error.message, false);
             return;
@@ -496,9 +1155,8 @@
         }
 
         const quantity = Number($("ownerQuantity").value);
-        const user = $("ownerUser").value.trim();
         try {
-            applyInventoryReduction(product, quantity, "owner", user);
+            applyInventoryReduction(product, quantity, "owner");
         } catch (error) {
             setOwnerUseMessage(error.message, false);
             return;
@@ -511,6 +1169,10 @@
     });
 
     function renderHistory() {
+        if (!hasPermission("viewHistory")) {
+            $("historyRows").innerHTML = "";
+            return;
+        }
         const query = $("historySearch").value.toLowerCase();
         const filter = $("historyType").value;
         const transactions = db.transactions.filter(transaction => {
@@ -530,6 +1192,7 @@
     }
 
     function renderReports() {
+        requirePermission("viewReports");
         const allTransactions = Array.isArray(db.transactions) ? db.transactions : [];
         const startValue = $("reportStartDate").value;
         const endValue = $("reportEndDate").value;
@@ -899,7 +1562,7 @@
         }).join("") || '<tr><td colspan="5" class="empty">No products.</td></tr>';
 
         const exportButton = $("exportReport");
-        exportButton.disabled = Boolean(invalidRange);
+        exportButton.disabled = Boolean(invalidRange) || !hasPermission("exportCsv");
         $("reportStatus").textContent = invalidRange
             ? "Start date must be on or before end date."
             : transactions.length
@@ -940,6 +1603,7 @@
     $("reportTrendGrouping").addEventListener("change", renderReports);
 
     function openProduct(product) {
+        requirePermission(product ? "editProducts" : "addProducts");
         $("productForm").reset();
         $("editId").value = product ? product.id : "";
         $("dialogTitle").textContent = product ? "Edit product" : "Add product";
@@ -950,7 +1614,6 @@
         $("pBox").value = product ? product.perBox : 20;
         $("pLow").value = product ? product.low : 5;
         $("pSku").value = product ? product.sku : "";
-        $("pUser").value = "";
         $("productDialog").showModal();
     }
 
@@ -969,18 +1632,42 @@
         if (!product) {
             return;
         }
-        if (button.dataset.action === "edit") {
-            openProduct(product);
-        } else if (button.dataset.action === "record") {
-            quickTx(product.id);
+        try {
+            if (button.dataset.action === "edit") {
+                requirePermission("editProducts");
+                openProduct(product);
+            } else if (button.dataset.action === "record") {
+                if (!pagePermissions("transaction")) {
+                    throw new Error("You are not authorized to record transactions.");
+                }
+                quickTx(product.id);
+            } else if (button.dataset.action === "toggle-active") {
+                requirePermission("deactivateProducts");
+                product.active = product.active === false;
+                save();
+            }
+        } catch (error) {
+            alert(error.message);
         }
     });
-    $("addProductBtn").addEventListener("click", () => openProduct());
+    $("addProductBtn").addEventListener("click", () => {
+        try {
+            openProduct();
+        } catch (error) {
+            alert(error.message);
+        }
+    });
     $("cancelProduct").addEventListener("click", () => $("productDialog").close());
 
     $("productForm").addEventListener("submit", event => {
         event.preventDefault();
         const id = $("editId").value;
+        try {
+            requirePermission(id ? "editProducts" : "addProducts");
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
         let product;
         try {
             product = ProductHelpers.createProduct({
@@ -991,7 +1678,10 @@
                 qty: $("pQty").value,
                 perBox: $("pBox").value,
                 low: $("pLow").value,
-                sku: $("pSku").value
+                sku: $("pSku").value,
+                active: id
+                    ? db.products.find(item => item.id === id)?.active !== false
+                    : true
             });
         } catch (error) {
             alert(error.message);
@@ -1016,20 +1706,14 @@
             }
             const difference = product.qty - existing.qty;
             if (difference !== 0) {
-                const user = $("pUser").value.trim();
-                if (!user) {
-                    alert("Enter the employee or manager name for the quantity change.");
-                    return;
-                }
                 try {
-                    TransactionHelpers.applyTransaction({
+                    applyAuthorizedTransaction({
                         products: db.products,
                         transactions: db.transactions,
                         productId: id,
                         type: "adjustment",
                         quantity: Math.abs(difference),
                         delta: difference,
-                        user,
                         notes: "Quantity changed while editing product"
                     });
                 } catch (error) {
@@ -1059,6 +1743,12 @@
     }
 
     $("exportProducts").addEventListener("click", () => {
+        try {
+            requirePermissions(["viewInventory", "exportCsv"]);
+        } catch (error) {
+            authStatus(error.message, true);
+            return;
+        }
         csv([
             ["Product", "Brand", "Barcode", "SKU", "Quantity", "Cigars per box", "Full boxes", "Singles", "Low stock"],
             ...db.products.map(product => [
@@ -1074,6 +1764,12 @@
         ]);
     });
     $("exportHistory").addEventListener("click", () => {
+        try {
+            requirePermissions(["viewHistory", "exportCsv"]);
+        } catch (error) {
+            authStatus(error.message, true);
+            return;
+        }
         csv([
             ["Date", "Product", "Type", "Change", "Balance", "User", "Notes"],
             ...db.transactions.map(transaction => [
@@ -1088,6 +1784,12 @@
         ]);
     });
     $("exportReport").addEventListener("click", () => {
+        try {
+            requirePermissions(["viewReports", "exportCsv"]);
+        } catch (error) {
+            authStatus(error.message, true);
+            return;
+        }
         const report = renderReports();
         if (report.invalidRange) {
             return;
@@ -1152,6 +1854,12 @@
         csv(rows, "stogies-report");
     });
     $("backup").addEventListener("click", () => {
+        try {
+            requirePermission("accessSettings");
+        } catch (error) {
+            authStatus(error.message, true);
+            return;
+        }
         const link = document.createElement("a");
         const url = URL.createObjectURL(new Blob(
             [JSON.stringify(db, null, 2)],
@@ -1162,8 +1870,28 @@
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 0);
     });
-    $("restoreBtn").addEventListener("click", () => $("restoreFile").click());
+    $("restoreBtn").addEventListener("click", () => {
+        try {
+            requirePermission("accessSettings");
+            if (!currentEmployee().isMainAdmin) {
+                throw new Error("Only the main administrator may restore a full application backup.");
+            }
+            $("restoreFile").click();
+        } catch (error) {
+            authStatus(error.message, true);
+        }
+    });
     $("restoreFile").addEventListener("change", async event => {
+        try {
+            requirePermission("accessSettings");
+            if (!currentEmployee().isMainAdmin) {
+                throw new Error("Only the main administrator may restore a full application backup.");
+            }
+        } catch (error) {
+            authStatus(error.message, true);
+            event.target.value = "";
+            return;
+        }
         const file = event.target.files[0];
         if (!file) {
             return;
@@ -1179,6 +1907,15 @@
             return;
         }
 
+        const protectedAdmin = db.employees.find(employee => employee.isMainAdmin);
+        const restoredAdmin = restored.employees.find(employee => employee.isMainAdmin);
+        if (!protectedAdmin || !restoredAdmin || restoredAdmin.id !== protectedAdmin.id ||
+            !restoredAdmin.active) {
+            alert("The backup must preserve the active main administrator account.");
+            event.target.value = "";
+            return;
+        }
+
         db = restored;
         if (save()) {
             alert("Backup restored.");
@@ -1186,8 +1923,14 @@
         event.target.value = "";
     });
     $("reset").addEventListener("click", () => {
+        try {
+            requirePermission("accessSettings");
+        } catch (error) {
+            authStatus(error.message, true);
+            return;
+        }
         if (confirm("Reset all demo products and transactions? Export a backup first if needed.")) {
-            db = cloneSeed();
+            db = { ...cloneSeed(), employees: db.employees };
             save();
         }
     });
