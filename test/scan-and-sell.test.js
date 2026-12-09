@@ -73,7 +73,9 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
                 historyType: "all",
                 stockFilter: "all",
                 sellQuantity: "1",
-                ownerQuantity: "1"
+                ownerQuantity: "1",
+                sellUser: "Test Employee",
+                ownerUser: "Test Employee"
             };
             elements.set(id, createElement(id, initialValues[id] || ""));
         }
@@ -124,6 +126,7 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
         document,
         localStorage,
         alert: message => alerts.push(String(message)),
+        confirm: () => true,
         structuredClone
     });
 
@@ -140,6 +143,7 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
     return {
         elements,
         alerts,
+        transactionHelpers: context.TransactionHelpers,
         getDatabase() {
             return JSON.parse(localStorage.getItem(storageKey));
         }
@@ -184,6 +188,9 @@ test("AC-S2: selling two from ten stores today's sale and leaves eight", () => {
     assert.equal(database.transactions.length, 1);
     assert.equal(database.transactions[0].type, "sale");
     assert.equal(database.transactions[0].qty, 2);
+    assert.equal(database.transactions[0].user, "Test Employee");
+    assert.equal(database.transactions[0].notes, "");
+    assert.equal(Number.isNaN(Date.parse(database.transactions[0].at)), false);
     assert.match(app.elements.get("todaySales").innerHTML, /Test Cigar/);
     assert.match(app.elements.get("todaySales").innerHTML, /2 cigars/);
 });
@@ -254,6 +261,156 @@ test("AC-O1: owner use reduces inventory and is recorded separately from sales",
     assert.equal(database.transactions[0].type, "owner");
     assert.equal(app.elements.get("dailySalesTotal").textContent, 0);
     assert.equal(app.elements.get("dailyOwnerTotal").textContent, 1);
+    assert.equal(database.transactions[0].user, "Test Employee");
+    assert.equal(database.transactions[0].notes, "");
+    assert.equal(Number.isNaN(Date.parse(database.transactions[0].at)), false);
+});
+
+function applyDirectTransaction(app, type, options = {}) {
+    const products = [{
+        id: "product-1",
+        name: "Test Cigar",
+        qty: 10
+    }];
+    const transactions = [];
+    const transaction = app.transactionHelpers.applyTransaction({
+        products,
+        transactions,
+        productId: "product-1",
+        type,
+        quantity: 1,
+        user: "Test Employee",
+        ...options
+    });
+
+    return { products, transactions, transaction };
+}
+
+test("TV-1: customer sale does not require a reason", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act
+    const { transaction } = applyDirectTransaction(app, "sale");
+
+    // Assert
+    assert.equal(transaction.notes, "");
+});
+
+test("TV-2: owner consumption does not require a reason", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act
+    const { transaction } = applyDirectTransaction(app, "owner");
+
+    // Assert
+    assert.equal(transaction.notes, "");
+});
+
+test("TV-3: routine inventory corrections allow an empty reason", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act
+    const { transaction } = applyDirectTransaction(app, "adjustment");
+
+    // Assert
+    assert.equal(transaction.notes, "");
+});
+
+test("TV-4: damaged, lost, or stolen inventory requires a reason", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act / Assert
+    assert.throws(
+        () => applyDirectTransaction(app, "damage"),
+        /A reason is required/
+    );
+    const { transaction } = applyDirectTransaction(app, "damage", {
+        notes: "Cigar damaged"
+    });
+    assert.equal(transaction.notes, "Cigar damaged");
+});
+
+test("TV-5: inventory transfers require a reason", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act / Assert
+    assert.throws(
+        () => applyDirectTransaction(app, "move"),
+        /A reason is required/
+    );
+    const { transaction } = applyDirectTransaction(app, "move", {
+        notes: "Moved to humidor B"
+    });
+    assert.equal(transaction.notes, "Moved to humidor B");
+});
+
+test("TV-6: transactions require an employee or user name", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act / Assert
+    assert.throws(
+        () => applyDirectTransaction(app, "sale", { user: "  " }),
+        /Employee or user name is required/
+    );
+});
+
+test("TV-7: product quantity changes require a named user", () => {
+    // Arrange
+    const app = createApp();
+    const values = {
+        editId: "product-1",
+        pName: "Test Cigar",
+        pBrand: "Test Brand",
+        pBarcode: "123456789",
+        pQty: "8",
+        pBox: "10",
+        pLow: "2",
+        pSku: "TEST"
+    };
+    for (const [id, value] of Object.entries(values)) {
+        app.elements.set(id, createElement(id, value));
+    }
+    app.elements.set("productDialog", createElement("productDialog"));
+    app.elements.get("productDialog").close = () => {};
+
+    // Act / Assert
+    app.elements.get("productForm").dispatch("submit");
+    assert.equal(app.getDatabase().products[0].qty, 10);
+    assert.equal(app.getDatabase().transactions.length, 0);
+    assert.match(app.alerts[0], /employee or manager name/i);
+
+    app.elements.set("pUser", createElement("pUser", "Inventory Manager"));
+    app.elements.get("productForm").dispatch("submit");
+
+    // Assert
+    const database = app.getDatabase();
+    assert.equal(database.products[0].qty, 8);
+    assert.equal(database.transactions[0].user, "Inventory Manager");
+    assert.equal(Number.isNaN(Date.parse(database.transactions[0].at)), false);
+});
+
+test("TV-8: every supported transaction records a user and date/time", () => {
+    // Arrange
+    const app = createApp();
+    const types = ["sale", "owner", "adjustment", "damage", "restock", "return", "move"];
+
+    // Act
+    const recorded = types.map(type => applyDirectTransaction(app, type, {
+        notes: ["damage", "move"].includes(type) ? "Recorded reason" : ""
+    }).transaction);
+
+    // Assert
+    for (const transaction of recorded) {
+        assert.equal(transaction.user, "Test Employee");
+        assert.match(transaction.at, /^\d{4}-\d{2}-\d{2}T/);
+        assert.equal(Number.isNaN(Date.parse(transaction.at)), false);
+    }
 });
 
 test("AC-O2: owner use exceeding available inventory is refused", () => {

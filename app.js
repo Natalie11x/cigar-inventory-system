@@ -15,7 +15,7 @@
         sale: "Customer sale",
         owner: "Owner consumption",
         adjustment: "Inventory adjustment",
-        damage: "Damaged / lost",
+        damage: "Damaged / lost / stolen",
         restock: "Restock",
         return: "Customer return",
         move: "Transfer out"
@@ -189,7 +189,7 @@
         return ProductHelpers.findByBarcode(db.products, barcode);
     }
 
-    function applyInventoryReduction(product, quantity, type) {
+    function applyInventoryReduction(product, quantity, type, user) {
         if (!TransactionHelpers.validateQuantity(quantity)) {
             throw new Error("Enter a whole-number quantity greater than zero.");
         }
@@ -199,7 +199,8 @@
             transactions: db.transactions,
             productId: product.id,
             type,
-            quantity
+            quantity,
+            user
         });
     }
 
@@ -378,14 +379,27 @@
             alert("Enter the employee or manager name.");
             return;
         }
-        if (type === "adjustment" && !notes) {
-            alert("A reason is required for manual adjustments.");
+        const requiresReason = ["damage", "move"].includes(type);
+        if (requiresReason && !notes) {
+            alert("A reason is required for this inventory change.");
             return;
         }
 
         let delta;
         if (type === "adjustment") {
             delta = $("adjustmentDirection").value === "add" ? quantity : -quantity;
+        }
+
+        const inventoryChange = delta === undefined
+            ? (["restock", "return"].includes(type) ? quantity : -quantity)
+            : delta;
+        const confirmation = `${typeName[type]}: ${product.name}\\n` +
+            `Change: ${inventoryChange > 0 ? "+" : ""}${inventoryChange} cigars\\n` +
+            `New balance: ${product.qty + inventoryChange}\\n` +
+            `Recorded by: ${user}`;
+        if (["adjustment", "damage", "move"].includes(type) &&
+            !confirm(`${confirmation}\\n\\nConfirm this inventory change?`)) {
+            return;
         }
 
         try {
@@ -433,8 +447,9 @@
         }
 
         const quantity = Number($("sellQuantity").value);
+        const user = $("sellUser").value.trim();
         try {
-            applyInventoryReduction(product, quantity, "sale");
+            applyInventoryReduction(product, quantity, "sale", user);
         } catch (error) {
             setSellMessage(error.message, false);
             return;
@@ -467,8 +482,9 @@
         }
 
         const quantity = Number($("ownerQuantity").value);
+        const user = $("ownerUser").value.trim();
         try {
-            applyInventoryReduction(product, quantity, "owner");
+            applyInventoryReduction(product, quantity, "owner", user);
         } catch (error) {
             setOwnerUseMessage(error.message, false);
             return;
@@ -537,6 +553,7 @@
         $("pBox").value = product ? product.perBox : 20;
         $("pLow").value = product ? product.low : 5;
         $("pSku").value = product ? product.sku : "";
+        $("pUser").value = "";
         $("productDialog").showModal();
     }
 
@@ -584,10 +601,10 @@
             return;
         }
 
-        const duplicate = db.products.some(existing =>
-            existing.id !== id &&
-            ((product.barcode && existing.barcode === product.barcode) ||
-                (product.sku && existing.sku === product.sku))
+        const duplicate = ProductHelpers.hasDuplicateIdentifier(
+            db.products,
+            product,
+            id
         );
         if (duplicate) {
             alert("That barcode or SKU is already assigned.");
@@ -602,6 +619,11 @@
             }
             const difference = product.qty - existing.qty;
             if (difference !== 0) {
+                const user = $("pUser").value.trim();
+                if (!user) {
+                    alert("Enter the employee or manager name for the quantity change.");
+                    return;
+                }
                 try {
                     TransactionHelpers.applyTransaction({
                         products: db.products,
@@ -610,7 +632,7 @@
                         type: "adjustment",
                         quantity: Math.abs(difference),
                         delta: difference,
-                        user: "Catalog edit",
+                        user,
                         notes: "Quantity changed while editing product"
                     });
                 } catch (error) {

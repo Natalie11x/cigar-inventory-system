@@ -23,6 +23,22 @@
         };
     }
 
+    function hasDuplicateIdentifier(products, candidate, currentId = "") {
+        const barcode = String(candidate.barcode ?? "").trim().toLowerCase();
+        const sku = String(candidate.sku ?? "").trim().toLowerCase();
+
+        return products.some(existing => {
+            if (existing.id === currentId) {
+                return false;
+            }
+
+            const existingBarcode = String(existing.barcode ?? "").trim().toLowerCase();
+            const existingSku = String(existing.sku ?? "").trim().toLowerCase();
+            return (barcode && existingBarcode === barcode) ||
+                (sku && existingSku === sku);
+        });
+    }
+
     function createProduct(fields) {
         const product = {
             id: fields.id || crypto.randomUUID(),
@@ -63,6 +79,7 @@
         findByBarcode,
         boxBreakdown,
         createProduct,
-        validateProduct
+        validateProduct,
+        hasDuplicateIdentifier
     });
 })(window);

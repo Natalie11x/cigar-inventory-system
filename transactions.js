@@ -10,6 +10,7 @@
         "return",
         "move"
     ]);
+    const reasonRequiredTypes = new Set(["damage", "move"]);
 
     function validateQuantity(quantity) {
         return Number.isInteger(Number(quantity)) && Number(quantity) > 0;
@@ -37,6 +38,16 @@
 
         if (!validateQuantity(quantity)) {
             throw new Error("Quantity must be a positive whole number.");
+        }
+
+        const transactionUser = String(user ?? "").trim();
+        if (!transactionUser) {
+            throw new Error("Employee or user name is required.");
+        }
+
+        const transactionNotes = String(notes ?? "");
+        if (reasonRequiredTypes.has(type) && !transactionNotes.trim()) {
+            throw new Error("A reason is required for this inventory change.");
         }
 
         const amount = Number(quantity);
@@ -67,8 +78,8 @@
             delta: change,
             before,
             after,
-            user: String(user ?? ""),
-            notes: String(notes ?? ""),
+            user: transactionUser,
+            notes: transactionNotes,
             at: new Date().toISOString()
         };
 
