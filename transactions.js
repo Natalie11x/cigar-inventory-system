@@ -11,6 +11,7 @@
         "move"
     ]);
     const reasonRequiredTypes = new Set(["damage", "move"]);
+    const damageKinds = new Set(["damaged", "lost", "stolen"]);
 
     function validateQuantity(quantity) {
         return Number.isInteger(Number(quantity)) && Number(quantity) > 0;
@@ -24,7 +25,8 @@
         quantity,
         delta,
         user,
-        notes
+        notes,
+        damageKind
     }) {
         const product = products.find(item => item.id === productId);
 
@@ -48,6 +50,10 @@
         const transactionNotes = String(notes ?? "");
         if (reasonRequiredTypes.has(type) && !transactionNotes.trim()) {
             throw new Error("A reason is required for this inventory change.");
+        }
+
+        if (type === "damage" && !damageKinds.has(damageKind)) {
+            throw new Error("Select whether the inventory was damaged, lost, or stolen.");
         }
 
         const amount = Number(quantity);
@@ -80,6 +86,7 @@
             after,
             user: transactionUser,
             notes: transactionNotes,
+            damageKind: type === "damage" ? damageKind : undefined,
             at: new Date().toISOString()
         };
 

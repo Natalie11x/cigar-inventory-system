@@ -51,9 +51,19 @@ function createElement(id, initialValue = "") {
     };
 }
 
-function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = {}) {
+function createApp({
+    quantity = 10,
+    perBox = 10,
+    low = 2,
+    transactions = [],
+    products,
+    omitTransactions = false
+} = {}) {
     const elements = new Map();
     const alerts = [];
+    const blobContents = new Map();
+    const downloads = [];
+    let blobId = 0;
     const navButtons = ["dashboard", "sell", "owner", "inventory", "transaction", "history", "reports", "settings"]
         .map(page => {
             const button = createElement(`nav-${page}`);
@@ -75,7 +85,8 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
                 sellQuantity: "1",
                 ownerQuantity: "1",
                 sellUser: "Test Employee",
-                ownerUser: "Test Employee"
+                ownerUser: "Test Employee",
+                txType: "sale"
             };
             elements.set(id, createElement(id, initialValues[id] || ""));
         }
@@ -84,6 +95,14 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
 
     const document = {
         getElementById: element,
+        createElement(tagName) {
+            const link = createElement(tagName);
+            link.click = () => downloads.push({
+                filename: link.download,
+                content: blobContents.get(link.href)
+            });
+            return link;
+        },
         querySelectorAll(selector) {
             if (selector === ".page") {
                 return pages;
@@ -94,9 +113,8 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
             return [];
         }
     };
-    const stored = new Map([
-        [storageKey, JSON.stringify({
-            products: [{
+    const initialData = {
+        products: products || [{
                 id: "product-1",
                 name: "Test Cigar",
                 brand: "Test Brand",
@@ -105,10 +123,12 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
                 qty: quantity,
                 perBox,
                 low
-            }],
-            transactions
-        })]
-    ]);
+            }]
+    };
+    if (!omitTransactions) {
+        initialData.transactions = transactions;
+    }
+    const stored = new Map([[storageKey, JSON.stringify(initialData)]]);
     const localStorage = {
         getItem(key) {
             return stored.has(key) ? stored.get(key) : null;
@@ -127,7 +147,24 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
         localStorage,
         alert: message => alerts.push(String(message)),
         confirm: () => true,
-        structuredClone
+        structuredClone,
+        Blob: class {
+            constructor(parts, options = {}) {
+                this.content = parts.join("");
+                this.type = options.type;
+            }
+        },
+        URL: {
+            createObjectURL(blob) {
+                const url = `blob:test-${++blobId}`;
+                blobContents.set(url, blob.content);
+                return url;
+            },
+            revokeObjectURL() {}
+        },
+        setTimeout(callback) {
+            callback();
+        }
     });
 
     for (const file of ["product.js", "transactions.js", "app.js"]) {
@@ -143,6 +180,7 @@ function createApp({ quantity = 10, perBox = 10, low = 2, transactions = [] } = 
     return {
         elements,
         alerts,
+        downloads,
         transactionHelpers: context.TransactionHelpers,
         getDatabase() {
             return JSON.parse(localStorage.getItem(storageKey));
@@ -329,7 +367,8 @@ test("TV-4: damaged, lost, or stolen inventory requires a reason", () => {
         /A reason is required/
     );
     const { transaction } = applyDirectTransaction(app, "damage", {
-        notes: "Cigar damaged"
+        notes: "Cigar damaged",
+        damageKind: "damaged"
     });
     assert.equal(transaction.notes, "Cigar damaged");
 });
@@ -402,7 +441,8 @@ test("TV-8: every supported transaction records a user and date/time", () => {
 
     // Act
     const recorded = types.map(type => applyDirectTransaction(app, type, {
-        notes: ["damage", "move"].includes(type) ? "Recorded reason" : ""
+        notes: ["damage", "move"].includes(type) ? "Recorded reason" : "",
+        ...(type === "damage" ? { damageKind: "damaged" } : {})
     }).transaction);
 
     // Assert
@@ -508,4 +548,306 @@ test("AC-O5: stock at or below reorder threshold displays LOW STOCK", () => {
     assert.match(warningAtThreshold, /LOW STOCK/);
     assert.match(warningBelowThreshold, /LOW STOCK/);
     assert.doesNotMatch(noWarningAboveThreshold, /LOW STOCK/);
+});
+
+function reportTransaction({
+    id,
+    type,
+    qty,
+    delta,
+    date = "2025-01-02",
+    productId = "product-1",
+    productName = "Test Cigar",
+    damageKind,
+    notes = "",
+    user = "Report User"
+}) {
+    return {
+        id,
+        productId,
+        productName,
+        type,
+        qty,
+        delta,
+        before: 20,
+        after: 20 + delta,
+        user,
+        notes,
+        ...(damageKind ? { damageKind } : {}),
+        at: new Date(`${date}T12:00:00`).toISOString()
+    };
+}
+
+test("AC-R1: report dates filter transactions inclusively", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "before", type: "sale", qty: 4, delta: -4, date: "2025-01-01" }),
+            reportTransaction({ id: "on-start", type: "sale", qty: 2, delta: -2, date: "2025-01-02" }),
+            reportTransaction({ id: "on-end", type: "sale", qty: 3, delta: -3, date: "2025-01-03" }),
+            reportTransaction({ id: "after", type: "sale", qty: 5, delta: -5, date: "2025-01-04" })
+        ]
+    });
+
+    // Act
+    app.elements.get("reportStartDate").value = "2025-01-02";
+    app.elements.get("reportEndDate").value = "2025-01-03";
+    app.elements.get("reportStartDate").dispatch("input");
+
+    // Assert
+    assert.equal(app.elements.get("rSales").textContent, 5);
+    assert.match(app.elements.get("reportStatus").textContent, /2 transactions/);
+});
+
+test("AC-R2: customer sales show product and overall cigar totals", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "sale-1", type: "sale", qty: 2, delta: -2 }),
+            reportTransaction({
+                id: "sale-2",
+                type: "sale",
+                qty: 4,
+                delta: -4,
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({ id: "owner", type: "owner", qty: 3, delta: -3 })
+        ]
+    });
+
+    // Act
+    const total = app.elements.get("rSales").textContent;
+    const rows = app.elements.get("reportSalesRows").innerHTML;
+
+    // Assert
+    assert.equal(total, 6);
+    assert.match(rows, /Test Cigar/);
+    assert.match(rows, /Second Cigar/);
+    assert.match(rows, /<td>2<\/td>/);
+    assert.match(rows, /<td>4<\/td>/);
+});
+
+test("AC-R3: owner consumption shows product and overall cigar totals", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "owner-1", type: "owner", qty: 1, delta: -1 }),
+            reportTransaction({
+                id: "owner-2",
+                type: "owner",
+                qty: 2,
+                delta: -2,
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({ id: "sale", type: "sale", qty: 8, delta: -8 })
+        ]
+    });
+
+    // Act
+    const total = app.elements.get("rOwner").textContent;
+    const rows = app.elements.get("reportOwnerRows").innerHTML;
+
+    // Assert
+    assert.equal(total, 3);
+    assert.match(rows, /Test Cigar/);
+    assert.match(rows, /Second Cigar/);
+    assert.match(rows, /<td>1<\/td>/);
+    assert.match(rows, /<td>2<\/td>/);
+});
+
+test("AC-R4: inventory additions and removals use signed transaction changes", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "restock", type: "restock", qty: 5, delta: 5 }),
+            reportTransaction({ id: "return", type: "return", qty: 2, delta: 2 }),
+            reportTransaction({ id: "adjust-in", type: "adjustment", qty: 3, delta: 3 }),
+            reportTransaction({ id: "sale", type: "sale", qty: 2, delta: -2 }),
+            reportTransaction({ id: "move", type: "move", qty: 1, delta: -1 })
+        ]
+    });
+
+    // Act
+    const additions = app.elements.get("rAdditions").textContent;
+    const removals = app.elements.get("rRemovals").textContent;
+
+    // Assert
+    assert.equal(additions, 10);
+    assert.equal(removals, 3);
+    assert.match(app.elements.get("reportAdditionRows").innerHTML, /Restock/);
+    assert.match(app.elements.get("reportRemovalRows").innerHTML, /Transfer out/);
+});
+
+test("AC-R5: damaged, lost, and stolen reports include their reasons", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({
+                id: "damaged",
+                type: "damage",
+                qty: 2,
+                delta: -2,
+                damageKind: "damaged",
+                notes: "Wrapper split"
+            }),
+            reportTransaction({
+                id: "lost",
+                type: "damage",
+                qty: 3,
+                delta: -3,
+                damageKind: "lost",
+                notes: "Missing from count"
+            }),
+            reportTransaction({
+                id: "stolen",
+                type: "damage",
+                qty: 1,
+                delta: -1,
+                damageKind: "stolen",
+                notes: "Security incident"
+            }),
+            reportTransaction({
+                id: "legacy-damage",
+                type: "damage",
+                qty: 4,
+                delta: -4,
+                notes: "Legacy damage entry"
+            })
+        ]
+    });
+
+    // Act
+    const damaged = app.elements.get("rDamaged").textContent;
+    const lost = app.elements.get("rLost").textContent;
+    const stolen = app.elements.get("rStolen").textContent;
+    const unspecified = app.elements.get("rUnspecifiedDamage").textContent;
+    const rows = app.elements.get("reportDamageRows").innerHTML;
+
+    // Assert
+    assert.equal(damaged, 2);
+    assert.equal(lost, 3);
+    assert.equal(stolen, 1);
+    assert.equal(unspecified, 4);
+    assert.match(rows, /Wrapper split/);
+    assert.match(rows, /Missing from count/);
+    assert.match(rows, /Security incident/);
+    assert.match(rows, /Unspecified \(legacy\)/);
+});
+
+test("AC-R6: empty date ranges and missing transaction history render safely", () => {
+    // Arrange
+    const emptyRange = createApp({
+        transactions: [
+            reportTransaction({ id: "outside", type: "sale", qty: 4, delta: -4, date: "2025-01-01" })
+        ]
+    });
+    const missingHistory = createApp({ omitTransactions: true });
+
+    // Act
+    emptyRange.elements.get("reportStartDate").value = "2025-01-02";
+    emptyRange.elements.get("reportEndDate").value = "2025-01-02";
+    emptyRange.elements.get("reportEndDate").dispatch("change");
+
+    // Assert
+    assert.equal(emptyRange.elements.get("rSales").textContent, 0);
+    assert.match(emptyRange.elements.get("reportStatus").textContent, /No transactions found/);
+    assert.match(emptyRange.elements.get("reportSalesRows").innerHTML, /No transactions found/);
+    assert.equal(missingHistory.elements.get("rSales").textContent, 0);
+    assert.match(missingHistory.elements.get("reportStatus").textContent, /No transaction history/);
+    assert.match(missingHistory.elements.get("reportDamageRows").innerHTML, /No damaged/);
+});
+
+test("AC-R7: report CSV exports only the currently filtered report", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({
+                id: "included-sale",
+                type: "sale",
+                qty: 2,
+                delta: -2,
+                date: "2025-01-02",
+                notes: "Counter sale"
+            }),
+            reportTransaction({
+                id: "included-damage",
+                type: "damage",
+                qty: 1,
+                delta: -1,
+                date: "2025-01-02",
+                damageKind: "stolen",
+                notes: "Recorded theft reason"
+            }),
+            reportTransaction({
+                id: "excluded-sale",
+                type: "sale",
+                qty: 7,
+                delta: -7,
+                date: "2025-01-04",
+                productName: "Outside Range Cigar"
+            })
+        ]
+    });
+    app.elements.get("reportStartDate").value = "2025-01-02";
+    app.elements.get("reportEndDate").value = "2025-01-02";
+
+    // Act
+    app.elements.get("exportReport").dispatch("click");
+
+    // Assert
+    assert.equal(app.downloads.length, 1);
+    assert.match(app.downloads[0].content, /Customer sales total/);
+    assert.match(app.downloads[0].content, /Stolen inventory total/);
+    assert.match(app.downloads[0].content, /Recorded theft reason/);
+    assert.match(app.downloads[0].content, /Report User/);
+    assert.doesNotMatch(app.downloads[0].content, /Outside Range Cigar/);
+    assert.match(app.downloads[0].filename, /report/);
+});
+
+test("AC-R8: reversed report dates show an error and disable export", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "sale", type: "sale", qty: 1, delta: -1 })
+        ]
+    });
+    app.elements.get("reportStartDate").value = "2025-01-04";
+    app.elements.get("reportEndDate").value = "2025-01-02";
+
+    // Act
+    app.elements.get("reportStartDate").dispatch("change");
+    app.elements.get("exportReport").dispatch("click");
+
+    // Assert
+    assert.match(app.elements.get("reportStatus").textContent, /Start date must be on or before end date/);
+    assert.equal(app.elements.get("exportReport").disabled, true);
+    assert.equal(app.downloads.length, 0);
+});
+
+test("AC-R9: damage entries require and retain a reportable subtype", () => {
+    // Arrange
+    const app = createApp();
+    app.elements.get("txType").value = "damage";
+    app.elements.get("txQty").value = "2";
+    app.elements.set("txUser", createElement("txUser", "Inventory Manager"));
+    app.elements.set("txNotes", createElement("txNotes", "Missing from the humidor"));
+
+    // Act / Assert
+    app.elements.get("saveTx").dispatch("click");
+    assert.equal(app.getDatabase().transactions.length, 0);
+    assert.equal(app.getDatabase().products[0].qty, 10);
+    assert.match(app.alerts[0], /Select whether.*damaged, lost, or stolen/);
+
+    app.elements.get("damageKind").value = "lost";
+    app.elements.get("saveTx").dispatch("click");
+
+    // Assert
+    const database = app.getDatabase();
+    assert.equal(database.transactions[0].type, "damage");
+    assert.equal(database.transactions[0].damageKind, "lost");
+    assert.equal(database.transactions[0].notes, "Missing from the humidor");
+    assert.equal(database.products[0].qty, 8);
+    assert.equal(app.elements.get("rLost").textContent, 2);
 });

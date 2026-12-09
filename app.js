@@ -34,8 +34,14 @@
     }
 
     function validateDatabase(data) {
-        if (!data || !Array.isArray(data.products) || !Array.isArray(data.transactions)) {
-            throw new Error("Backup must contain products and transactions arrays.");
+        if (!data || !Array.isArray(data.products) ||
+            (data.transactions !== undefined && data.transactions !== null &&
+                !Array.isArray(data.transactions))) {
+            throw new Error("Backup must contain a products array and a valid transactions array.");
+        }
+
+        if (!Array.isArray(data.transactions)) {
+            data.transactions = [];
         }
 
         data.products.forEach(product => {
@@ -309,6 +315,7 @@
         const type = $("txType").value;
         const adjustment = type === "adjustment";
         $("adjustmentDirectionField").classList.toggle("hidden", !adjustment);
+        $("damageKindField").classList.toggle("hidden", type !== "damage");
 
         const product = db.products.find(item => item.id === $("txProduct").value);
         if (!product) {
@@ -366,6 +373,7 @@
         const quantity = Number($("txQty").value);
         const user = $("txUser").value.trim();
         const notes = $("txNotes").value.trim();
+        const damageKind = $("damageKind").value;
 
         if (!product) {
             alert("Select a product.");
@@ -382,6 +390,10 @@
         const requiresReason = ["damage", "move"].includes(type);
         if (requiresReason && !notes) {
             alert("A reason is required for this inventory change.");
+            return;
+        }
+        if (type === "damage" && !damageKind) {
+            alert("Select whether the inventory was damaged, lost, or stolen.");
             return;
         }
 
@@ -411,7 +423,8 @@
                 quantity,
                 delta,
                 user,
-                notes
+                notes,
+                damageKind
             });
         } catch (error) {
             alert(error.message);
@@ -420,6 +433,7 @@
 
         $("txQty").value = 1;
         $("txNotes").value = "";
+        $("damageKind").value = "";
         if (save()) {
             $("txPreview").textContent = "Saved successfully.";
             alert(`Transaction saved. New quantity: ${product.qty}`);
@@ -516,31 +530,179 @@
     }
 
     function renderReports() {
-        const sum = type => db.transactions
-            .filter(transaction => transaction.type === type)
-            .reduce((total, transaction) => total + Number(transaction.qty), 0);
-        $("rSales").textContent = sum("sale");
-        $("rOwner").textContent = sum("owner");
-        $("rRestock").textContent = sum("restock");
-        $("rAdjust").textContent = sum("adjustment") + sum("damage") + sum("move");
+        const allTransactions = Array.isArray(db.transactions) ? db.transactions : [];
+        const startValue = $("reportStartDate").value;
+        const endValue = $("reportEndDate").value;
+        const start = startValue ? new Date(`${startValue}T00:00:00`) : null;
+        const end = endValue ? new Date(`${endValue}T23:59:59.999`) : null;
+        const invalidRange = (start && Number.isNaN(start.getTime())) ||
+            (end && Number.isNaN(end.getTime())) ||
+            (start && end && start > end);
+        const transactions = invalidRange
+            ? []
+            : allTransactions.filter(transaction => {
+                const at = new Date(transaction.at);
+                return !Number.isNaN(at.getTime()) &&
+                    (!start || at >= start) &&
+                    (!end || at <= end);
+            });
+        const quantity = transaction => {
+            const value = Number(transaction.qty);
+            if (Number.isFinite(value) && value >= 0) {
+                return value;
+            }
+            const delta = Number(transaction.delta);
+            return Number.isFinite(delta) ? Math.abs(delta) : 0;
+        };
+        const productName = transaction => transaction.productName ||
+            db.products.find(product => product.id === transaction.productId)?.name ||
+            "Unknown product";
+        const groupTransactions = (items, amountFor, includeType) => {
+            const groups = new Map();
+            items.forEach(transaction => {
+                const identity = transaction.productId || productName(transaction);
+                const type = includeType ? transaction.type : "";
+                const key = `${identity}\u0000${type}`;
+                const current = groups.get(key) || {
+                    product: productName(transaction),
+                    type,
+                    quantity: 0
+                };
+                current.quantity += amountFor(transaction);
+                groups.set(key, current);
+            });
+            return [...groups.values()].sort((left, right) =>
+                left.product.localeCompare(right.product) ||
+                left.type.localeCompare(right.type)
+            );
+        };
+        const total = items => items.reduce((sum, transaction) =>
+            sum + quantity(transaction), 0);
+        const sales = transactions.filter(transaction => transaction.type === "sale");
+        const ownerUse = transactions.filter(transaction => transaction.type === "owner");
+        const restocks = transactions.filter(transaction => transaction.type === "restock");
+        const adjustmentLoss = transactions.filter(transaction =>
+            ["adjustment", "damage", "move"].includes(transaction.type)
+        );
+        const additions = transactions.filter(transaction => Number(transaction.delta) > 0);
+        const removals = transactions.filter(transaction => Number(transaction.delta) < 0);
+        const damage = transactions.filter(transaction => transaction.type === "damage");
+        const salesByProduct = groupTransactions(sales, quantity, false);
+        const ownerByProduct = groupTransactions(ownerUse, quantity, false);
+        const additionsByProduct = groupTransactions(
+            additions,
+            transaction => Math.abs(Number(transaction.delta)) || 0,
+            true
+        );
+        const removalsByProduct = groupTransactions(
+            removals,
+            transaction => Math.abs(Number(transaction.delta)) || 0,
+            true
+        );
+        const normalizedDamageKind = transaction =>
+            ["damaged", "lost", "stolen"].includes(transaction.damageKind)
+                ? transaction.damageKind
+                : "unspecified";
+        const damageTotal = kind => damage
+            .filter(transaction => normalizedDamageKind(transaction) === kind)
+            .reduce((sum, transaction) => sum + quantity(transaction), 0);
+        const damageTotals = {
+            damaged: damageTotal("damaged"),
+            lost: damageTotal("lost"),
+            stolen: damageTotal("stolen"),
+            unspecified: damageTotal("unspecified")
+        };
+        const typeLabel = type => typeName[type] || type || "Unknown";
+        const renderProductRows = groups => groups.map(group =>
+            `<tr><td>${esc(group.product)}</td><td>${group.quantity}</td></tr>`
+        ).join("") || '<tr><td colspan="2" class="empty">No transactions found.</td></tr>';
+        const renderChangeRows = groups => groups.map(group =>
+            `<tr><td>${esc(group.product)}</td><td>${esc(typeLabel(group.type))}</td><td>${group.quantity}</td></tr>`
+        ).join("") || '<tr><td colspan="3" class="empty">No inventory changes found.</td></tr>';
+        const damageKindLabel = kind => ({
+            damaged: "Damaged",
+            lost: "Lost",
+            stolen: "Stolen",
+            unspecified: "Unspecified (legacy)"
+        }[kind] || "Unspecified (legacy)");
+
+        $("rSales").textContent = total(sales);
+        $("rOwner").textContent = total(ownerUse);
+        $("rRestock").textContent = total(restocks);
+        $("rAdjust").textContent = total(adjustmentLoss);
+        $("rAdditions").textContent = additions.reduce(
+            (sum, transaction) => sum + Number(transaction.delta), 0
+        );
+        $("rRemovals").textContent = removals.reduce(
+            (sum, transaction) => sum + Math.abs(Number(transaction.delta)), 0
+        );
+        $("reportSalesRows").innerHTML = renderProductRows(salesByProduct);
+        $("reportOwnerRows").innerHTML = renderProductRows(ownerByProduct);
+        $("reportAdditionRows").innerHTML = renderChangeRows(additionsByProduct);
+        $("reportRemovalRows").innerHTML = renderChangeRows(removalsByProduct);
+        $("rDamaged").textContent = damageTotals.damaged;
+        $("rLost").textContent = damageTotals.lost;
+        $("rStolen").textContent = damageTotals.stolen;
+        $("rUnspecifiedDamage").textContent = damageTotals.unspecified;
+        $("reportDamageRows").innerHTML = damage.map(transaction => {
+            const kind = normalizedDamageKind(transaction);
+            const at = new Date(transaction.at);
+            const date = Number.isNaN(at.getTime()) ? "Unknown date" : at.toLocaleString();
+            const notes = String(transaction.notes ?? "").trim() || "No reason recorded";
+            return `<tr><td>${damageKindLabel(kind)}</td><td>${esc(productName(transaction))}</td><td>${quantity(transaction)}</td><td>${esc(notes)}</td><td>${esc(transaction.user)}</td><td>${esc(date)}</td></tr>`;
+        }).join("") || '<tr><td colspan="6" class="empty">No damaged, lost, or stolen inventory found.</td></tr>';
         $("productReport").innerHTML = db.products.map(product => {
-            const transactions = db.transactions.filter(
+            const productTransactions = transactions.filter(
                 transaction => transaction.productId === product.id
             );
-            const sales = transactions
-                .filter(transaction => transaction.type === "sale")
-                .reduce((total, transaction) => total + Number(transaction.qty), 0);
-            const ownerUse = transactions
-                .filter(transaction => transaction.type === "owner")
-                .reduce((total, transaction) => total + Number(transaction.qty), 0);
-            return `<p><b>${esc(product.name)}</b><br><small class="muted">${product.qty} on hand · ${sales} sold · ${ownerUse} owner use · ${transactions.length} transactions</small></p>`;
-        }).join("") || "<p>No products.</p>";
+            const productSales = total(productTransactions.filter(
+                transaction => transaction.type === "sale"
+            ));
+            const productOwnerUse = total(productTransactions.filter(
+                transaction => transaction.type === "owner"
+            ));
+            return `<tr><td>${esc(product.name)}</td><td>${product.qty}</td><td>${productSales}</td><td>${productOwnerUse}</td><td>${productTransactions.length}</td></tr>`;
+        }).join("") || '<tr><td colspan="5" class="empty">No products.</td></tr>';
+
+        const exportButton = $("exportReport");
+        exportButton.disabled = Boolean(invalidRange);
+        $("reportStatus").textContent = invalidRange
+            ? "Start date must be on or before end date."
+            : transactions.length
+                ? `${transactions.length} transaction${transactions.length === 1 ? "" : "s"} in this date range.`
+                : allTransactions.length
+                    ? "No transactions found in this date range."
+                    : "No transaction history is available.";
+        return {
+            invalidRange: Boolean(invalidRange),
+            transactions,
+            salesByProduct,
+            ownerByProduct,
+            additionsByProduct,
+            removalsByProduct,
+            damageTotals,
+            salesTotal: total(sales),
+            ownerTotal: total(ownerUse),
+            restockTotal: total(restocks),
+            adjustmentTotal: total(adjustmentLoss),
+            additionsTotal: additions.reduce(
+                (sum, transaction) => sum + Number(transaction.delta), 0
+            ),
+            removalsTotal: removals.reduce(
+                (sum, transaction) => sum + Math.abs(Number(transaction.delta)), 0
+            ),
+            damageKindLabel
+        };
     }
 
     $("search").addEventListener("input", renderProducts);
     $("stockFilter").addEventListener("change", renderProducts);
     $("historySearch").addEventListener("input", renderHistory);
     $("historyType").addEventListener("change", renderHistory);
+    $("reportStartDate").addEventListener("input", renderReports);
+    $("reportEndDate").addEventListener("input", renderReports);
+    $("reportStartDate").addEventListener("change", renderReports);
+    $("reportEndDate").addEventListener("change", renderReports);
 
     function openProduct(product) {
         $("productForm").reset();
@@ -649,14 +811,14 @@
         save();
     });
 
-    function csv(rows) {
+    function csv(rows, filenamePrefix = "stogies-inventory") {
         const text = rows.map(row =>
             row.map(value => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")
         ).join("\r\n");
         const link = document.createElement("a");
         const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
         link.href = url;
-        link.download = `stogies-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
+        link.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 0);
     }
@@ -689,6 +851,70 @@
                 transaction.notes
             ])
         ]);
+    });
+    $("exportReport").addEventListener("click", () => {
+        const report = renderReports();
+        if (report.invalidRange) {
+            return;
+        }
+
+        const rows = [[
+            "Report section",
+            "Date / time",
+            "Product",
+            "Transaction type",
+            "Damage subtype",
+            "Quantity (cigars)",
+            "Inventory change (cigars)",
+            "User",
+            "Reason"
+        ], [
+            "Customer sales total", "", "", "", "", report.salesTotal, "", "", ""
+        ], ...report.salesByProduct.map(group => [
+            "Customer sales by product", "", group.product, "Customer sale",
+            "", group.quantity, "", "", ""
+        ]), [
+            "Owner consumption total", "", "", "", "", report.ownerTotal, "", "", ""
+        ], ...report.ownerByProduct.map(group => [
+            "Owner consumption by product", "", group.product, "Owner consumption",
+            "", group.quantity, "", "", ""
+        ]), [
+            "Inventory additions total", "", "", "", "", report.additionsTotal, "", "", ""
+        ], ...report.additionsByProduct.map(group => [
+            "Inventory additions by product and type", "", group.product,
+            typeName[group.type] || group.type, "", group.quantity, group.quantity, "", ""
+        ]), [
+            "Inventory removals total", "", "", "", "", report.removalsTotal, "", "", ""
+        ], ...report.removalsByProduct.map(group => [
+            "Inventory removals by product and type", "", group.product,
+            typeName[group.type] || group.type, "", group.quantity, -group.quantity, "", ""
+        ]), [
+            "Damaged inventory total", "", "", "", "Damaged",
+            report.damageTotals.damaged, "", "", ""
+        ], [
+            "Lost inventory total", "", "", "", "Lost",
+            report.damageTotals.lost, "", "", ""
+        ], [
+            "Stolen inventory total", "", "", "", "Stolen",
+            report.damageTotals.stolen, "", "", ""
+        ], [
+            "Unspecified legacy damage total", "", "", "", "Unspecified (legacy)",
+            report.damageTotals.unspecified, "", "", ""
+        ], ...report.transactions.map(transaction => [
+            "Filtered transaction",
+            transaction.at,
+            transaction.productName || "Unknown product",
+            typeName[transaction.type] || transaction.type,
+            transaction.type === "damage"
+                ? report.damageKindLabel(transaction.damageKind || "unspecified")
+                : "",
+            Number(transaction.qty) || Math.abs(Number(transaction.delta)) || 0,
+            Number(transaction.delta) || 0,
+            transaction.user || "",
+            transaction.notes || ""
+        ])];
+
+        csv(rows, "stogies-report");
     });
     $("backup").addEventListener("click", () => {
         const link = document.createElement("a");

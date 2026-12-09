@@ -32,6 +32,14 @@ This project provides a centralized inventory tracking application to improve ac
 - Display full boxes and individual cigars.
 - Show low-stock warnings.
 
+### Slice 4 – Inventory Reports
+- Filter reports by inclusive start and end dates.
+- Show customer sales and owner consumption by product and overall.
+- Show inventory additions and removals from transaction changes.
+- Report damaged, lost, and stolen cigars with reasons; older entries without a subtype are marked unspecified.
+- Export the currently filtered report as CSV.
+- Report cigar quantities only; product sales prices are not tracked.
+
 ## Technology Used
 
 - HTML
@@ -60,12 +68,12 @@ This project provides a centralized inventory tracking application to improve ac
 
 ## Testing
 
-The project includes automated acceptance tests for the first two development slices.
+The project includes automated acceptance tests for the implemented slices and transaction validation rules.
 
 - Slice 1: AC-S1 through AC-S5.
 - Slice 2: AC-O1 through AC-O5.
-
-The reported test results are 10 passed and 0 failed.
+- Slice 4 reports: AC-R1 through AC-R9.
+- Transaction validation: TV-1 through TV-8.
 
 To run the tests, open a terminal in the project directory and execute:
 
