@@ -972,7 +972,7 @@ test("AC-R12: best-selling cigar by date uses customer quantities and retains ti
 
     // Act
     app.elements.get("reportEndDate").dispatch("change");
-    const rows = app.elements.get("reportDailyBestRows").innerHTML;
+    const rows = app.elements.get("reportBestSellerRows").innerHTML;
 
     // Assert
     assert.match(rows, /data-date="2025-01-02" data-quantity="3" data-products="Second Cigar\|Test Cigar"/);
@@ -1011,7 +1011,7 @@ test("AC-R13: daypart leaders use explicit local sale times and cigar quantities
     });
 
     // Act
-    const rows = app.elements.get("reportDayPartRows").innerHTML;
+    const rows = app.elements.get("reportBestSellerRows").innerHTML;
     const status = app.elements.get("reportDayPartStatus").textContent;
 
     // Assert
@@ -1019,7 +1019,8 @@ test("AC-R13: daypart leaders use explicit local sale times and cigar quantities
     assert.match(rows, /data-period="afternoon" data-quantity="5" data-products="Second Cigar"/);
     assert.match(rows, /data-period="evening" data-quantity="4" data-products="Test Cigar"/);
     assert.match(status, /1 sale without a valid time of day excluded/);
-    assert.doesNotMatch(rows, /data-quantity="80"/);
+    assert.match(rows, /data-quantity="80"[^>]*data-kind="date"/);
+    assert.doesNotMatch(rows, /data-period="[^"]+" data-quantity="80"[^>]*data-kind="time-of-day"/);
 });
 
 test("AC-R14: date-only sale timestamps show a daypart data limitation", () => {
@@ -1038,7 +1039,7 @@ test("AC-R14: date-only sale timestamps show a daypart data limitation", () => {
 
     // Act
     const status = app.elements.get("reportDayPartStatus").textContent;
-    const rows = app.elements.get("reportDayPartRows").innerHTML;
+    const rows = app.elements.get("reportBestSellerRows").innerHTML;
     const invalidStatus = invalidTimestampOnly.elements.get("reportDayPartStatus").textContent;
 
     // Assert
@@ -1057,13 +1058,52 @@ test("AC-R15: report analytics render empty states when no sales history exists"
     // Act
     const trend = app.elements.get("reportTrendChart").innerHTML;
     const popular = app.elements.get("reportPopularRows").innerHTML;
-    const daily = app.elements.get("reportDailyBestRows").innerHTML;
-    const dayparts = app.elements.get("reportDayPartRows").innerHTML;
+    const bestSellers = app.elements.get("reportBestSellerRows").innerHTML;
 
     // Assert
     assert.match(trend, /No customer sales or owner consumption/);
     assert.match(popular, /No customer sales found/);
-    assert.match(daily, /No customer sales found/);
-    assert.match(dayparts, /No customer sales/);
+    assert.match(bestSellers, /No customer sales found by date/);
+    assert.match(bestSellers, /No customer sales/);
+    assert.equal(app.elements.get("reportPopularProduct").textContent, "—");
+    assert.match(app.elements.get("reportPopularQuantity").textContent, /No customer sales/);
     assert.match(app.elements.get("reportDayPartStatus").textContent, /No customer sales found/);
+});
+
+test("AC-R16: unified analytics summary highlights the top customer-sales product", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "sale-1", type: "sale", qty: 4, delta: -4 }),
+            reportTransaction({ id: "sale-2", type: "sale", qty: 3, delta: -3 }),
+            reportTransaction({
+                id: "owner",
+                type: "owner",
+                qty: 20,
+                delta: -20,
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({
+                id: "damage",
+                type: "damage",
+                qty: 50,
+                delta: -50,
+                productId: "product-2",
+                productName: "Second Cigar"
+            })
+        ]
+    });
+
+    // Act
+    const sales = app.elements.get("rSales").textContent;
+    const owner = app.elements.get("rOwner").textContent;
+    const product = app.elements.get("reportPopularProduct").textContent;
+    const quantity = app.elements.get("reportPopularQuantity").textContent;
+
+    // Assert
+    assert.equal(sales, 7);
+    assert.equal(owner, 20);
+    assert.equal(product, "Test Cigar");
+    assert.equal(quantity, "7 individual cigars sold");
 });

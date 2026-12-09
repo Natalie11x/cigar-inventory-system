@@ -42,6 +42,29 @@ dialog{max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain
 .analytics-bar-track{display:block;height:18px;border-radius:9px;background:#edf1ed;overflow:hidden}
 .analytics-bar-fill{display:block;height:100%;min-width:2px;border-radius:9px;background:#547e60}
 @media(max-width:520px){.analytics-bar-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px}.analytics-bar-track{grid-column:1;grid-row:2}.analytics-bar-row strong{grid-column:2;grid-row:1}}
+</style>
+<style>
+.analytics-dashboard{padding:18px}
+.analytics-dashboard-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
+.analytics-dashboard-heading h3{margin:0;font-size:19px}
+.analytics-summary{grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 16px}
+.analytics-summary .stat{min-width:0}
+.analytics-summary .stat strong{overflow-wrap:anywhere}
+.analytics-summary .stat:last-child strong{font-size:clamp(16px,2vw,22px)}
+.analytics-summary .stat:last-child small:last-child{margin-top:5px}
+.analytics-trend{border-top:1px solid var(--line);padding-top:14px}
+.analytics-section-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.analytics-section-heading .subhead{margin-top:7px}
+.analytics-section-heading .field{margin:0}
+.analytics-dashboard-grid{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.3fr);gap:14px;margin-top:16px;align-items:start}
+.analytics-section{min-width:0;padding:14px;border:1px solid var(--line);border-radius:11px;background:#fff}
+.analytics-table{min-width:570px}
+.analytics-product-breakdown{margin-top:14px;border-top:1px solid var(--line)}
+.analytics-product-breakdown summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:700}
+.analytics-product-breakdown .grid2{padding:8px 0}
+@media(max-width:1200px){.analytics-dashboard-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.analytics-dashboard-heading,.analytics-section-heading{align-items:flex-start;flex-direction:column}.analytics-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.analytics-summary .stat:last-child{grid-column:1/-1}}
+@media(max-width:520px){.analytics-dashboard{padding:13px}.analytics-summary .stat{padding:12px}.analytics-dashboard-grid{gap:10px}}
 </style></head>
 <body><div class="shell">
 <header class="top"><div class="brand"><div class="mark">▦</div><div><h1>Stogies of Sikeston</h1><p>Cigar Inventory Tracker · Clover Station companion</p></div></div><span class="tag">DEVELOPMENT MODE · SAMPLE DATA</span></header>
@@ -57,12 +80,25 @@ dialog{max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain
 <section id="reports" class="page">
 <div class="heading"><h2>Inventory reports</h2><div class="actions"><button class="secondary" id="exportProducts">Export inventory CSV</button><button id="exportReport">Export filtered report CSV</button></div></div>
 <div class="panel"><div class="row"><div class="field"><label for="reportStartDate">Start date</label><input id="reportStartDate" type="date"></div><div class="field"><label for="reportEndDate">End date</label><input id="reportEndDate" type="date"></div></div><div id="reportStatus" class="notice" role="status" aria-live="polite">No transaction history is available.</div></div>
-<div class="stats"><div class="stat"><small>Customer sales (cigars)</small><strong id="rSales">0</strong></div><div class="stat"><small>Owner consumption (cigars)</small><strong id="rOwner">0</strong></div><div class="stat"><small>Inventory additions (cigars)</small><strong id="rAdditions">0</strong></div><div class="stat"><small>Inventory removals (cigars)</small><strong id="rRemovals">0</strong></div></div>
-<div class="stats"><div class="stat"><small>Restocked (cigars)</small><strong id="rRestock">0</strong></div><div class="stat"><small>Adjustments / loss (cigars)</small><strong id="rAdjust">0</strong></div></div>
-<div class="grid2">
-<div class="panel"><div class="subhead">Customer sales by product</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Cigars sold</th></tr></thead><tbody id="reportSalesRows"></tbody></table></div></div>
-<div class="panel"><div class="subhead">Owner consumption by product</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Cigars used</th></tr></thead><tbody id="reportOwnerRows"></tbody></table></div></div>
+<section id="salesAnalyticsDashboard" class="analytics-dashboard panel" aria-labelledby="salesAnalyticsTitle">
+<div class="analytics-dashboard-heading"><h3 id="salesAnalyticsTitle">Cigar Sales Analytics</h3><span class="muted">Individual cigar quantities · customer sales and owner use remain separate</span></div>
+<div class="stats analytics-summary">
+<div class="stat"><small>Total customer cigars sold</small><strong id="rSales">0</strong></div>
+<div class="stat"><small>Total owner cigars consumed</small><strong id="rOwner">0</strong></div>
+<div class="stat"><small>Most popular cigar product</small><strong id="reportPopularProduct">—</strong><small id="reportPopularQuantity" class="muted">No customer sales in this date range.</small></div>
 </div>
+<div class="analytics-trend">
+<div class="analytics-section-heading"><div class="subhead">Customer sales vs. owner consumption over time</div><div class="field analytics-controls"><label for="reportTrendGrouping">Group trend by</label><select id="reportTrendGrouping"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div></div>
+<div class="chart-legend" role="list" aria-label="Chart series"><span class="chart-legend-item" role="listitem"><span class="chart-legend-swatch"></span>Customer sales (individual cigars)</span><span class="chart-legend-item" role="listitem"><span class="chart-legend-swatch owner"></span>Owner consumption (individual cigars)</span></div>
+<div id="reportTrendChart"></div>
+</div>
+<div class="analytics-dashboard-grid">
+<section class="analytics-section" aria-labelledby="popularProductsTitle"><div id="popularProductsTitle" class="subhead">Most popular cigar products</div><div id="reportPopularRows" class="analytics-bars" role="list"></div></section>
+<section class="analytics-section" aria-labelledby="bestSellersTitle"><div id="bestSellersTitle" class="subhead">Best-selling cigars by date and time of day</div><p id="reportDayPartStatus" class="muted" role="status" aria-live="polite"></p><div class="tablewrap"><table class="analytics-table"><thead><tr><th>View</th><th>Date / period</th><th>Top-selling product</th><th>Cigars sold</th></tr></thead><tbody id="reportBestSellerRows"></tbody></table></div></section>
+</div>
+<details class="analytics-product-breakdown"><summary>Detailed sales and owner consumption by product</summary><div class="grid2"><div><div class="subhead">Customer sales by product</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Cigars sold</th></tr></thead><tbody id="reportSalesRows"></tbody></table></div></div><div><div class="subhead">Owner consumption by product</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Cigars used</th></tr></thead><tbody id="reportOwnerRows"></tbody></table></div></div></div></details>
+</section>
+<div class="stats"><div class="stat"><small>Inventory additions (cigars)</small><strong id="rAdditions">0</strong></div><div class="stat"><small>Inventory removals (cigars)</small><strong id="rRemovals">0</strong></div><div class="stat"><small>Restocked (cigars)</small><strong id="rRestock">0</strong></div><div class="stat"><small>Adjustments / loss (cigars)</small><strong id="rAdjust">0</strong></div></div>
 <div class="grid2">
 <div class="panel"><div class="subhead">Inventory additions by product and type</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Transaction</th><th>Cigars added</th></tr></thead><tbody id="reportAdditionRows"></tbody></table></div></div>
 <div class="panel"><div class="subhead">Inventory removals by product and type</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Transaction</th><th>Cigars removed</th></tr></thead><tbody id="reportRemovalRows"></tbody></table></div></div>
@@ -70,10 +106,6 @@ dialog{max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain
 <div class="panel"><div class="subhead">Damaged, lost, and stolen inventory</div><div class="stats"><div class="stat"><small>Damaged</small><strong id="rDamaged">0</strong></div><div class="stat"><small>Lost</small><strong id="rLost">0</strong></div><div class="stat"><small>Stolen</small><strong id="rStolen">0</strong></div><div class="stat"><small>Unspecified (legacy)</small><strong id="rUnspecifiedDamage">0</strong></div></div><div class="tablewrap"><table><thead><tr><th>Category</th><th>Product</th><th>Quantity</th><th>Recorded reason</th><th>User</th><th>Date / time</th></tr></thead><tbody id="reportDamageRows"></tbody></table></div></div>
 <div class="panel"><div class="subhead">Activity by product</div><div class="tablewrap"><table><thead><tr><th>Product</th><th>Current on hand</th><th>Sales in range</th><th>Owner use in range</th><th>Transactions in range</th></tr></thead><tbody id="productReport"></tbody></table></div></div>
 <div class="panel"><div class="subhead">Report details</div><p class="muted">Totals are cigar quantities, not sales dollars. Inventory additions and removals are calculated from each transaction's recorded inventory change.</p></div>
-<div class="panel"><div class="subhead">Customer sales vs. owner consumption over time</div><div class="field analytics-controls"><label for="reportTrendGrouping">Group trend by</label><select id="reportTrendGrouping"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div><div class="chart-legend" role="list" aria-label="Chart series"><span class="chart-legend-item" role="listitem"><span class="chart-legend-swatch"></span>Customer sales (individual cigars)</span><span class="chart-legend-item" role="listitem"><span class="chart-legend-swatch owner"></span>Owner consumption (individual cigars)</span></div><div id="reportTrendChart"></div></div>
-<div class="panel"><div class="subhead">Most popular cigar products</div><div id="reportPopularRows" class="analytics-bars" role="list"></div></div>
-<div class="panel"><div class="subhead">Best-selling cigar by date</div><div class="tablewrap"><table><thead><tr><th>Date</th><th>Top-selling product</th><th>Cigars sold</th></tr></thead><tbody id="reportDailyBestRows"></tbody></table></div></div>
-<div class="panel"><div class="subhead">Best-selling cigar by time of day</div><p id="reportDayPartStatus" class="muted" role="status" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>Period</th><th>Top-selling product</th><th>Cigars sold</th></tr></thead><tbody id="reportDayPartRows"></tbody></table></div></div>
 </section>
 <section id="settings" class="page"><div class="heading"><h2>Data & settings</h2></div><div class="panel"><div class="subhead">Data backup</div><p class="muted">Export a JSON backup regularly. This browser-only demo does not sync to other devices.</p><div class="actions"><button id="backup">Download backup</button><button class="secondary" id="restoreBtn">Restore backup</button><input type="file" id="restoreFile" accept="application/json" class="hidden"></div></div><div class="panel"><div class="subhead">Clover integration checklist</div><ul><li>Owner grants Clover Developer Dashboard / merchant app access.</li><li>Confirm Clover merchant account region and Station model.</li><li>Approve minimum required inventory and order permissions.</li><li>Build secure backend OAuth/token handling and webhook verification.</li><li>Test in a Clover sandbox before any production sync.</li><li>Reconcile inventory and transaction IDs to prevent duplicate deductions.</li></ul><p class="muted">Never paste a Clover password, API token, or secret into this demo or a chat.</p></div><div class="panel"><div class="subhead">Demo data</div><p class="muted">Reset the sample catalog and transactions to their original state.</p><button class="danger" id="reset">Reset demo data</button></div></section>
 </main></div><div class="foot">Stogies of Sikeston Cigar Inventory Tracker · Prototype build 0.1</div></div>

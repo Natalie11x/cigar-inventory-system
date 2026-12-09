@@ -92,6 +92,7 @@ The primary objectives are to:
 
 ### Slice 5: Reports Analytics and Sales Trends
 
+- Present the analytics together in one Cigar Sales Analytics dashboard using the shared date range.
 - Use the existing inclusive date filters and actual transaction history for all analytics; no sample or estimated transactions are added.
 - Show customer cigars sold and owner cigars consumed as separate lines, grouped daily, weekly, or monthly.
 - Rank popular products by individual cigars sold using customer sales only; owner use and non-sale inventory transactions are excluded.

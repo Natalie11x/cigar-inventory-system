@@ -844,15 +844,23 @@
         $("reportPopularRows").innerHTML = popularProducts.map(group =>
             `<div class="analytics-bar-row" role="listitem" data-product="${esc(group.product)}" data-quantity="${group.quantity}"><span class="analytics-bar-name">${esc(group.product)}</span><span class="analytics-bar-track"><span class="analytics-bar-fill" style="width:${(group.quantity / maxPopularQuantity * 100).toFixed(2)}%"></span></span><strong>${group.quantity}</strong></div>`
         ).join("") || '<div class="empty" role="listitem">No customer sales found in this date range.</div>';
-        $("reportDailyBestRows").innerHTML = dailyBestSellers.map(day => {
+        const mostPopularProduct = popularProducts[0];
+        $("reportPopularProduct").textContent = mostPopularProduct
+            ? mostPopularProduct.product
+            : "—";
+        $("reportPopularQuantity").textContent = mostPopularProduct
+            ? `${mostPopularProduct.quantity} individual cigars sold`
+            : "No customer sales in this date range.";
+        const dailyBestRows = dailyBestSellers.map(day => {
             const names = day.products.map(esc).join(", ");
-            return `<tr data-date="${esc(day.date)}" data-quantity="${day.quantity}" data-products="${esc(day.products.join("|"))}"><td>${esc(formatDateKey(day.date))}</td><td>${names}${day.products.length > 1 ? " (tie)" : ""}</td><td>${day.quantity}</td></tr>`;
-        }).join("") || '<tr><td colspan="3" class="empty">No customer sales found in this date range.</td></tr>';
-        $("reportDayPartRows").innerHTML = dayPartLeaders.map(period =>
-            `<tr data-period="${period.id}" data-quantity="${period.quantity}" data-products="${esc(period.products.join("|"))}"><td>${esc(period.label)}</td><td>${period.products.length
+            return `<tr data-date="${esc(day.date)}" data-quantity="${day.quantity}" data-products="${esc(day.products.join("|"))}" data-kind="date"><td>Date</td><td>${esc(formatDateKey(day.date))}</td><td>${names}${day.products.length > 1 ? " (tie)" : ""}</td><td>${day.quantity}</td></tr>`;
+        }).join("") || '<tr><td colspan="4" class="empty">No customer sales found by date in this range.</td></tr>';
+        const dayPartRows = dayPartLeaders.map(period =>
+            `<tr data-period="${period.id}" data-quantity="${period.quantity}" data-products="${esc(period.products.join("|"))}" data-kind="time-of-day"><td>Time of day</td><td>${esc(period.label)}</td><td>${period.products.length
                 ? `${period.products.map(esc).join(", ")}${period.products.length > 1 ? " (tie)" : ""}`
                 : "No customer sales"}</td><td>${period.quantity || "—"}</td></tr>`
         ).join("");
+        $("reportBestSellerRows").innerHTML = `${dailyBestRows}${dayPartRows}`;
         $("reportDayPartStatus").textContent = salesWithTime === 0
             ? sales.length
                 ? `No usable time-of-day data for customer sales in this date range. Date-only or invalid-time sales are excluded; no time periods were inferred.${salesWithUnusableDate
