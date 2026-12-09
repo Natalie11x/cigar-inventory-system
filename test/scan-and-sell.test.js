@@ -82,6 +82,7 @@ function createApp({
                 adjustmentDirection: "add",
                 historyType: "all",
                 stockFilter: "all",
+                reportTrendGrouping: "daily",
                 sellQuantity: "1",
                 ownerQuantity: "1",
                 sellUser: "Test Employee",
@@ -560,7 +561,8 @@ function reportTransaction({
     productName = "Test Cigar",
     damageKind,
     notes = "",
-    user = "Report User"
+    user = "Report User",
+    at
 }) {
     return {
         id,
@@ -574,7 +576,7 @@ function reportTransaction({
         user,
         notes,
         ...(damageKind ? { damageKind } : {}),
-        at: new Date(`${date}T12:00:00`).toISOString()
+        at: at || new Date(`${date}T12:00:00`).toISOString()
     };
 }
 
@@ -850,4 +852,218 @@ test("AC-R9: damage entries require and retain a reportable subtype", () => {
     assert.equal(database.transactions[0].notes, "Missing from the humidor");
     assert.equal(database.products[0].qty, 8);
     assert.equal(app.elements.get("rLost").textContent, 2);
+});
+
+test("AC-R10: sales and owner trends group filtered cigar quantities by day, week, and month", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "outside", type: "sale", qty: 20, delta: -20, date: "2024-12-30" }),
+            reportTransaction({ id: "sale-1", type: "sale", qty: 2, delta: -2, date: "2025-01-06" }),
+            reportTransaction({ id: "owner-1", type: "owner", qty: 3, delta: -3, date: "2025-01-06" }),
+            reportTransaction({ id: "sale-2", type: "sale", qty: 4, delta: -4, date: "2025-01-07" }),
+            reportTransaction({ id: "owner-2", type: "owner", qty: 2, delta: -2, date: "2025-01-08" }),
+            reportTransaction({ id: "adjustment", type: "adjustment", qty: 50, delta: -50, date: "2025-01-07" }),
+            reportTransaction({ id: "damage", type: "damage", qty: 60, delta: -60, date: "2025-01-07" }),
+            reportTransaction({ id: "move", type: "move", qty: 70, delta: -70, date: "2025-01-07" })
+        ]
+    });
+    app.elements.get("reportStartDate").value = "2025-01-06";
+    app.elements.get("reportEndDate").value = "2025-01-08";
+    app.elements.get("reportTrendGrouping").value = "daily";
+
+    // Act
+    app.elements.get("reportStartDate").dispatch("input");
+    const daily = app.elements.get("reportTrendChart").innerHTML;
+    app.elements.get("reportTrendGrouping").value = "weekly";
+    app.elements.get("reportTrendGrouping").dispatch("change");
+    const weekly = app.elements.get("reportTrendChart").innerHTML;
+    app.elements.get("reportTrendGrouping").value = "monthly";
+    app.elements.get("reportTrendGrouping").dispatch("change");
+    const monthly = app.elements.get("reportTrendChart").innerHTML;
+
+    // Assert
+    assert.match(daily, /class="sales-point"[^>]*data-period="2025-01-06"[^>]*data-quantity="2"/);
+    assert.match(daily, /class="owner-point"[^>]*data-period="2025-01-06"[^>]*data-quantity="3"/);
+    assert.match(daily, /class="owner-point"[^>]*data-period="2025-01-07"[^>]*data-quantity="0"/);
+    assert.doesNotMatch(daily, /data-period="2024-12-30"/);
+    assert.match(weekly, /class="sales-point"[^>]*data-period="2025-01-06"[^>]*data-quantity="6"/);
+    assert.match(weekly, /class="owner-point"[^>]*data-period="2025-01-06"[^>]*data-quantity="5"/);
+    assert.match(monthly, /class="sales-point"[^>]*data-period="2025-01"[^>]*data-quantity="6"/);
+    assert.match(monthly, /class="owner-point"[^>]*data-period="2025-01"[^>]*data-quantity="5"/);
+});
+
+test("AC-R11: product popularity ranks filtered customer cigar quantities only", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "a-1", type: "sale", qty: 2, delta: -2, date: "2025-01-02" }),
+            reportTransaction({ id: "a-2", type: "sale", qty: 3, delta: -3, date: "2025-01-02" }),
+            reportTransaction({
+                id: "b-sale",
+                type: "sale",
+                qty: 6,
+                delta: -6,
+                date: "2025-01-02",
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({
+                id: "owner",
+                type: "owner",
+                qty: 100,
+                delta: -100,
+                date: "2025-01-02",
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({ id: "damage", type: "damage", qty: 80, delta: -80, date: "2025-01-02" }),
+            reportTransaction({ id: "adjustment", type: "adjustment", qty: 70, delta: -70, date: "2025-01-02" }),
+            reportTransaction({ id: "move", type: "move", qty: 60, delta: -60, date: "2025-01-02" }),
+            reportTransaction({ id: "restock", type: "restock", qty: 50, delta: 50, date: "2025-01-02" }),
+            reportTransaction({ id: "return", type: "return", qty: 40, delta: 40, date: "2025-01-02" }),
+            reportTransaction({ id: "outside", type: "sale", qty: 200, delta: -200, date: "2025-01-04" })
+        ]
+    });
+    app.elements.get("reportStartDate").value = "2025-01-02";
+    app.elements.get("reportEndDate").value = "2025-01-02";
+
+    // Act
+    app.elements.get("reportEndDate").dispatch("change");
+    const rows = app.elements.get("reportPopularRows").innerHTML;
+
+    // Assert
+    assert.ok(rows.indexOf('data-product="Second Cigar"') < rows.indexOf('data-product="Test Cigar"'));
+    assert.match(rows, /data-product="Second Cigar" data-quantity="6"/);
+    assert.match(rows, /data-product="Test Cigar" data-quantity="5"/);
+    assert.doesNotMatch(rows, /Outside Range Cigar|Owner consumption/);
+});
+
+test("AC-R12: best-selling cigar by date uses customer quantities and retains ties", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "first", type: "sale", qty: 2, delta: -2, date: "2025-01-02" }),
+            reportTransaction({ id: "second", type: "sale", qty: 1, delta: -1, date: "2025-01-02" }),
+            reportTransaction({
+                id: "tie",
+                type: "sale",
+                qty: 3,
+                delta: -3,
+                date: "2025-01-02",
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({
+                id: "next-date",
+                type: "sale",
+                qty: 5,
+                delta: -5,
+                date: "2025-01-03",
+                productId: "product-2",
+                productName: "Second Cigar"
+            }),
+            reportTransaction({ id: "outside", type: "sale", qty: 100, delta: -100, date: "2025-01-04" }),
+            reportTransaction({ id: "owner", type: "owner", qty: 90, delta: -90, date: "2025-01-02" })
+        ]
+    });
+    app.elements.get("reportStartDate").value = "2025-01-02";
+    app.elements.get("reportEndDate").value = "2025-01-03";
+
+    // Act
+    app.elements.get("reportEndDate").dispatch("change");
+    const rows = app.elements.get("reportDailyBestRows").innerHTML;
+
+    // Assert
+    assert.match(rows, /data-date="2025-01-02" data-quantity="3" data-products="Second Cigar\|Test Cigar"/);
+    assert.match(rows, /Second Cigar, Test Cigar \(tie\)/);
+    assert.match(rows, /data-date="2025-01-03" data-quantity="5" data-products="Second Cigar"/);
+    assert.doesNotMatch(rows, /2025-01-04/);
+});
+
+test("AC-R13: daypart leaders use explicit local sale times and cigar quantities", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "morning-1", type: "sale", qty: 2, delta: -2, at: "2025-01-02T08:30:00" }),
+            reportTransaction({
+                id: "morning-2",
+                type: "sale",
+                qty: 2,
+                delta: -2,
+                productId: "product-2",
+                productName: "Second Cigar",
+                at: "2025-01-02T09:00:00"
+            }),
+            reportTransaction({
+                id: "afternoon",
+                type: "sale",
+                qty: 5,
+                delta: -5,
+                productId: "product-2",
+                productName: "Second Cigar",
+                at: "2025-01-02T13:15:00"
+            }),
+            reportTransaction({ id: "evening", type: "sale", qty: 4, delta: -4, at: "2025-01-02T19:45:00" }),
+            reportTransaction({ id: "date-only", type: "sale", qty: 80, delta: -80, at: "2025-01-02" }),
+            reportTransaction({ id: "owner", type: "owner", qty: 100, delta: -100, at: "2025-01-02T13:30:00" })
+        ]
+    });
+
+    // Act
+    const rows = app.elements.get("reportDayPartRows").innerHTML;
+    const status = app.elements.get("reportDayPartStatus").textContent;
+
+    // Assert
+    assert.match(rows, /data-period="morning" data-quantity="2" data-products="Second Cigar\|Test Cigar"/);
+    assert.match(rows, /data-period="afternoon" data-quantity="5" data-products="Second Cigar"/);
+    assert.match(rows, /data-period="evening" data-quantity="4" data-products="Test Cigar"/);
+    assert.match(status, /1 sale without a valid time of day excluded/);
+    assert.doesNotMatch(rows, /data-quantity="80"/);
+});
+
+test("AC-R14: date-only sale timestamps show a daypart data limitation", () => {
+    // Arrange
+    const app = createApp({
+        transactions: [
+            reportTransaction({ id: "date-only", type: "sale", qty: 4, delta: -4, at: "2025-01-02" }),
+            reportTransaction({ id: "invalid-time", type: "sale", qty: 3, delta: -3, at: "not a timestamp" })
+        ]
+    });
+    const invalidTimestampOnly = createApp({
+        transactions: [
+            reportTransaction({ id: "invalid-only", type: "sale", qty: 3, delta: -3, at: "not a timestamp" })
+        ]
+    });
+
+    // Act
+    const status = app.elements.get("reportDayPartStatus").textContent;
+    const rows = app.elements.get("reportDayPartRows").innerHTML;
+    const invalidStatus = invalidTimestampOnly.elements.get("reportDayPartStatus").textContent;
+
+    // Assert
+    assert.match(status, /No usable time-of-day data/);
+    assert.match(status, /no time periods were inferred/);
+    assert.match(status, /1 sale with missing or invalid timestamps could not be placed/);
+    assert.match(invalidStatus, /1 customer sale has missing or invalid timestamps/);
+    assert.match(invalidStatus, /No time periods were inferred/);
+    assert.match(rows, /No customer sales/);
+});
+
+test("AC-R15: report analytics render empty states when no sales history exists", () => {
+    // Arrange
+    const app = createApp();
+
+    // Act
+    const trend = app.elements.get("reportTrendChart").innerHTML;
+    const popular = app.elements.get("reportPopularRows").innerHTML;
+    const daily = app.elements.get("reportDailyBestRows").innerHTML;
+    const dayparts = app.elements.get("reportDayPartRows").innerHTML;
+
+    // Assert
+    assert.match(trend, /No customer sales or owner consumption/);
+    assert.match(popular, /No customer sales found/);
+    assert.match(daily, /No customer sales found/);
+    assert.match(dayparts, /No customer sales/);
+    assert.match(app.elements.get("reportDayPartStatus").textContent, /No customer sales found/);
 });

@@ -90,6 +90,20 @@ The primary objectives are to:
 - Report damaged, lost, and stolen inventory quantities with their recorded reasons.
 - Export the currently filtered report, including transaction details, to CSV.
 
+### Slice 5: Reports Analytics and Sales Trends
+
+- Use the existing inclusive date filters and actual transaction history for all analytics; no sample or estimated transactions are added.
+- Show customer cigars sold and owner cigars consumed as separate lines, grouped daily, weekly, or monthly.
+- Rank popular products by individual cigars sold using customer sales only; owner use and non-sale inventory transactions are excluded.
+- Show the best-selling cigar and quantity for each date in the selected period.
+- Show the best-selling products by time of day using local transaction timestamps:
+  - Morning: 12:00 a.m.–11:59 a.m.
+  - Afternoon: 12:00 p.m.–5:59 p.m.
+  - Evening: 6:00 p.m.–11:59 p.m.
+- Show tied leaders and clear empty states when the selected period has no matching sales.
+- Do not infer a daypart from date-only timestamps. Explain when missing or invalid timestamps cannot be placed in the selected period or when there is insufficient time-of-day data.
+- Report cigar quantities, not sales dollars.
+
 ### Transaction Reason Rules
 
 | Transaction type | Reason required |
@@ -202,7 +216,7 @@ node --test
 
 Automated tests are used to verify inventory rules and application behavior.
 
-**Latest reported automated test result: 18 passed, 0 failed.**
+**Latest reported automated test result: 33 passed, 0 failed.**
 
 ### Testing Coverage
 
@@ -216,6 +230,10 @@ Automated tests are used to verify inventory rules and application behavior.
 - Transaction validation.
 - Employee/user name requirements.
 - Transaction reason requirements.
+- Inclusive report date filtering and empty report ranges.
+- Daily, weekly, and monthly sales-versus-owner-consumption trend totals.
+- Customer-sales-only product popularity rankings and best-selling products by date.
+- Time-of-day leaders, including ties and missing or insufficient timestamp information.
 
 ### Manual Browser Testing
 
@@ -258,8 +276,8 @@ Planned improvements include:
 3. Role-based permissions.
 4. Centralized database storage.
 5. Synchronization across computers and iPads.
-6. Improved inventory reporting.
-7. Sales and owner-consumption reports by date range.
+6. Further inventory-reporting enhancements beyond the implemented reports.
+7. Additional sales and owner-consumption insights beyond the implemented date-range, trend, and time-of-day reports.
 8. Barcode-scanner testing with shop hardware.
 9. Automated backups and recovery.
 10. Additional usability and security testing.

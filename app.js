@@ -580,6 +580,66 @@
             sum + quantity(transaction), 0);
         const sales = transactions.filter(transaction => transaction.type === "sale");
         const ownerUse = transactions.filter(transaction => transaction.type === "owner");
+        const salesWithUnusableDate = allTransactions.filter(transaction =>
+            transaction.type === "sale" && Number.isNaN(new Date(transaction.at).getTime())
+        ).length;
+        const localDateKey = date => [
+            date.getFullYear(),
+            String(date.getMonth() + 1).padStart(2, "0"),
+            String(date.getDate()).padStart(2, "0")
+        ].join("-");
+        const dateFromKey = key => {
+            const [year, month, day] = key.split("-").map(Number);
+            return new Date(year, month - 1, day);
+        };
+        const formatDateKey = key => dateFromKey(key).toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            year: "numeric"
+        });
+        const reportGrouping = ["daily", "weekly", "monthly"].includes(
+            $("reportTrendGrouping").value
+        ) ? $("reportTrendGrouping").value : "daily";
+        const trendBucketsByKey = new Map();
+        transactions.forEach(transaction => {
+            if (!["sale", "owner"].includes(transaction.type)) {
+                return;
+            }
+
+            const at = new Date(transaction.at);
+            let key = localDateKey(at);
+            if (reportGrouping === "weekly") {
+                const weekStart = new Date(at.getFullYear(), at.getMonth(), at.getDate());
+                weekStart.setDate(weekStart.getDate() - (weekStart.getDay() + 6) % 7);
+                key = localDateKey(weekStart);
+            } else if (reportGrouping === "monthly") {
+                key = key.slice(0, 7);
+            }
+
+            const bucket = trendBucketsByKey.get(key) || { sales: 0, owner: 0 };
+            bucket[transaction.type === "sale" ? "sales" : "owner"] += quantity(transaction);
+            trendBucketsByKey.set(key, bucket);
+        });
+        const trendBuckets = [...trendBucketsByKey.entries()]
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, bucket]) => {
+                const date = dateFromKey(reportGrouping === "monthly" ? `${key}-01` : key);
+                const label = reportGrouping === "monthly"
+                    ? date.toLocaleDateString(undefined, {
+                        month: "short",
+                        year: "numeric"
+                    })
+                    : `${reportGrouping === "weekly" ? "Wk " : ""}${date.toLocaleDateString(undefined, {
+                        month: "short",
+                        day: "numeric"
+                    })}`;
+                const description = reportGrouping === "weekly"
+                    ? `Week of ${formatDateKey(key)}`
+                    : reportGrouping === "daily"
+                        ? formatDateKey(key)
+                        : label;
+                return { key, label, description, ...bucket };
+            });
         const restocks = transactions.filter(transaction => transaction.type === "restock");
         const adjustmentLoss = transactions.filter(transaction =>
             ["adjustment", "damage", "move"].includes(transaction.type)
@@ -589,6 +649,92 @@
         const damage = transactions.filter(transaction => transaction.type === "damage");
         const salesByProduct = groupTransactions(sales, quantity, false);
         const ownerByProduct = groupTransactions(ownerUse, quantity, false);
+        const popularProducts = [...salesByProduct]
+            .filter(group => group.quantity > 0)
+            .sort((left, right) =>
+                right.quantity - left.quantity ||
+                left.product.localeCompare(right.product)
+            );
+        const dailySalesByProduct = new Map();
+        sales.forEach(transaction => {
+            const key = localDateKey(new Date(transaction.at));
+            const productKey = transaction.productId || productName(transaction);
+            const products = dailySalesByProduct.get(key) || new Map();
+            const current = products.get(productKey) || {
+                product: productName(transaction),
+                quantity: 0
+            };
+            current.quantity += quantity(transaction);
+            products.set(productKey, current);
+            dailySalesByProduct.set(key, products);
+        });
+        const leadingProducts = groups => {
+            const highestQuantity = groups.reduce(
+                (highest, group) => Math.max(highest, group.quantity),
+                0
+            );
+            return highestQuantity
+                ? groups.filter(group => group.quantity === highestQuantity)
+                    .map(group => group.product)
+                    .sort((left, right) => left.localeCompare(right))
+                : [];
+        };
+        const dailyBestSellers = [...dailySalesByProduct.entries()]
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([date, products]) => {
+                const groups = [...products.values()];
+                const highestQuantity = groups.reduce(
+                    (highest, group) => Math.max(highest, group.quantity),
+                    0
+                );
+                return {
+                    date,
+                    products: leadingProducts(groups),
+                    quantity: highestQuantity
+                };
+            });
+        const dayParts = [
+            { id: "morning", label: "Morning (12:00 a.m.–11:59 a.m.)" },
+            { id: "afternoon", label: "Afternoon (12:00–5:59 p.m.)" },
+            { id: "evening", label: "Evening (6:00–11:59 p.m.)" }
+        ];
+        const dayPartProducts = new Map(dayParts.map(period => [period.id, new Map()]));
+        let salesWithoutTime = 0;
+        let salesWithTime = 0;
+        sales.forEach(transaction => {
+            const timestamp = typeof transaction.at === "string" ? transaction.at : "";
+            const at = new Date(transaction.at);
+            if (!/[T ]\d{2}:\d{2}/.test(timestamp) || Number.isNaN(at.getTime())) {
+                salesWithoutTime += 1;
+                return;
+            }
+
+            salesWithTime += 1;
+            const period = at.getHours() < 12
+                ? "morning"
+                : at.getHours() < 18
+                    ? "afternoon"
+                    : "evening";
+            const products = dayPartProducts.get(period);
+            const productKey = transaction.productId || productName(transaction);
+            const current = products.get(productKey) || {
+                product: productName(transaction),
+                quantity: 0
+            };
+            current.quantity += quantity(transaction);
+            products.set(productKey, current);
+        });
+        const dayPartLeaders = dayParts.map(period => {
+            const products = [...dayPartProducts.get(period.id).values()];
+            return {
+                ...period,
+                products: leadingProducts(products),
+                quantity: products.reduce(
+                    (highest, group) => Math.max(highest, group.quantity),
+                    0
+                )
+            };
+        });
         const additionsByProduct = groupTransactions(
             additions,
             transaction => Math.abs(Number(transaction.delta)) || 0,
@@ -619,6 +765,56 @@
         const renderChangeRows = groups => groups.map(group =>
             `<tr><td>${esc(group.product)}</td><td>${esc(typeLabel(group.type))}</td><td>${group.quantity}</td></tr>`
         ).join("") || '<tr><td colspan="3" class="empty">No inventory changes found.</td></tr>';
+        const renderTrendChart = () => {
+            if (!trendBuckets.length) {
+                return '<p class="empty">No customer sales or owner consumption found in this date range.</p>';
+            }
+
+            const width = 760;
+            const height = 280;
+            const left = 48;
+            const right = 18;
+            const top = 20;
+            const bottom = 48;
+            const plotWidth = width - left - right;
+            const plotHeight = height - top - bottom;
+            const maxQuantity = trendBuckets.reduce(
+                (highest, bucket) => Math.max(highest, bucket.sales, bucket.owner),
+                1
+            );
+            const points = trendBuckets.map((bucket, index) => {
+                const x = trendBuckets.length === 1
+                    ? left + plotWidth / 2
+                    : left + index * plotWidth / (trendBuckets.length - 1);
+                const salesY = top + plotHeight - bucket.sales / maxQuantity * plotHeight;
+                const ownerY = top + plotHeight - bucket.owner / maxQuantity * plotHeight;
+                return { ...bucket, x, salesY, ownerY };
+            });
+            const pathFor = key => points.map((point, index) =>
+                `${index ? "L" : "M"}${point.x.toFixed(1)},${point[`${key}Y`].toFixed(1)}`
+            ).join(" ");
+            const labelCount = Math.min(8, points.length);
+            const labelIndexes = new Set(Array.from({ length: labelCount }, (_, index) =>
+                labelCount === 1
+                    ? 0
+                    : Math.round(index * (points.length - 1) / (labelCount - 1))
+            ));
+            const trendDescription = `Customer sales and owner consumption, in individual cigars, grouped ${reportGrouping}.`;
+            return `<svg class="analytics-line-chart" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="reportTrendTitle reportTrendDescription" preserveAspectRatio="xMidYMid meet">
+                <title id="reportTrendTitle">Customer sales versus owner consumption</title>
+                <desc id="reportTrendDescription">${esc(trendDescription)}</desc>
+                <line class="chart-axis" x1="${left}" y1="${top + plotHeight}" x2="${width - right}" y2="${top + plotHeight}"></line>
+                <line class="chart-grid" x1="${left}" y1="${top}" x2="${width - right}" y2="${top}"></line>
+                <text class="chart-label" x="${left - 8}" y="${top + 4}" text-anchor="end">${maxQuantity}</text>
+                <text class="chart-label" x="${left - 8}" y="${top + plotHeight + 4}" text-anchor="end">0</text>
+                <path class="sales-line" d="${pathFor("sales")}"></path>
+                <path class="owner-line" d="${pathFor("owner")}"></path>
+                ${points.map(point => `<circle class="sales-point" cx="${point.x.toFixed(1)}" cy="${point.salesY.toFixed(1)}" r="4" data-period="${esc(point.key)}" data-quantity="${point.sales}"><title>${esc(point.description)}: customer sales ${point.sales} cigars</title></circle><circle class="owner-point" cx="${point.x.toFixed(1)}" cy="${point.ownerY.toFixed(1)}" r="4" data-period="${esc(point.key)}" data-quantity="${point.owner}"><title>${esc(point.description)}: owner consumption ${point.owner} cigars</title></circle>`).join("")}
+                ${points.filter((_, index) => labelIndexes.has(index)).map(point =>
+                    `<text class="chart-label" x="${point.x.toFixed(1)}" y="${height - 12}" text-anchor="middle">${esc(point.label)}</text>`
+                ).join("")}
+            </svg>`;
+        };
         const damageKindLabel = kind => ({
             damaged: "Damaged",
             lost: "Lost",
@@ -640,6 +836,36 @@
         $("reportOwnerRows").innerHTML = renderProductRows(ownerByProduct);
         $("reportAdditionRows").innerHTML = renderChangeRows(additionsByProduct);
         $("reportRemovalRows").innerHTML = renderChangeRows(removalsByProduct);
+        $("reportTrendChart").innerHTML = renderTrendChart();
+        const maxPopularQuantity = popularProducts.reduce(
+            (highest, group) => Math.max(highest, group.quantity),
+            1
+        );
+        $("reportPopularRows").innerHTML = popularProducts.map(group =>
+            `<div class="analytics-bar-row" role="listitem" data-product="${esc(group.product)}" data-quantity="${group.quantity}"><span class="analytics-bar-name">${esc(group.product)}</span><span class="analytics-bar-track"><span class="analytics-bar-fill" style="width:${(group.quantity / maxPopularQuantity * 100).toFixed(2)}%"></span></span><strong>${group.quantity}</strong></div>`
+        ).join("") || '<div class="empty" role="listitem">No customer sales found in this date range.</div>';
+        $("reportDailyBestRows").innerHTML = dailyBestSellers.map(day => {
+            const names = day.products.map(esc).join(", ");
+            return `<tr data-date="${esc(day.date)}" data-quantity="${day.quantity}" data-products="${esc(day.products.join("|"))}"><td>${esc(formatDateKey(day.date))}</td><td>${names}${day.products.length > 1 ? " (tie)" : ""}</td><td>${day.quantity}</td></tr>`;
+        }).join("") || '<tr><td colspan="3" class="empty">No customer sales found in this date range.</td></tr>';
+        $("reportDayPartRows").innerHTML = dayPartLeaders.map(period =>
+            `<tr data-period="${period.id}" data-quantity="${period.quantity}" data-products="${esc(period.products.join("|"))}"><td>${esc(period.label)}</td><td>${period.products.length
+                ? `${period.products.map(esc).join(", ")}${period.products.length > 1 ? " (tie)" : ""}`
+                : "No customer sales"}</td><td>${period.quantity || "—"}</td></tr>`
+        ).join("");
+        $("reportDayPartStatus").textContent = salesWithTime === 0
+            ? sales.length
+                ? `No usable time-of-day data for customer sales in this date range. Date-only or invalid-time sales are excluded; no time periods were inferred.${salesWithUnusableDate
+                    ? ` ${salesWithUnusableDate} sale${salesWithUnusableDate === 1 ? "" : "s"} with missing or invalid timestamps could not be placed in this date range.`
+                    : ""}`
+                : salesWithUnusableDate
+                    ? `${salesWithUnusableDate} customer sale${salesWithUnusableDate === 1 ? " has" : "s have"} missing or invalid timestamps and could not be placed in this date range or a daypart. No time periods were inferred.`
+                    : "No customer sales found in this date range."
+            : `Time periods use local transaction time.${salesWithoutTime
+                ? ` ${salesWithoutTime} sale${salesWithoutTime === 1 ? "" : "s"} without a valid time of day excluded.`
+                : ""}${salesWithUnusableDate
+                    ? ` ${salesWithUnusableDate} sale${salesWithUnusableDate === 1 ? "" : "s"} with missing or invalid timestamps could not be placed in this date range.`
+                    : ""}`;
         $("rDamaged").textContent = damageTotals.damaged;
         $("rLost").textContent = damageTotals.lost;
         $("rStolen").textContent = damageTotals.stolen;
@@ -703,6 +929,7 @@
     $("reportEndDate").addEventListener("input", renderReports);
     $("reportStartDate").addEventListener("change", renderReports);
     $("reportEndDate").addEventListener("change", renderReports);
+    $("reportTrendGrouping").addEventListener("change", renderReports);
 
     function openProduct(product) {
         $("productForm").reset();
