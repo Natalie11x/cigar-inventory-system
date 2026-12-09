@@ -61,8 +61,12 @@ dialog{max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain
 .analytics-table{min-width:570px}
 .analytics-product-breakdown{margin-top:14px;border-top:1px solid var(--line)}
 .analytics-product-breakdown summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:700}
-.analytics-product-breakdown .grid2{padding:8px 0}
+.analytics-product-breakdown .grid2{grid-template-columns:repeat(2,minmax(0,1fr));padding:8px 0}
+.analytics-product-breakdown .grid2>div{min-width:0}
+.analytics-product-breakdown .tablewrap{width:100%;min-width:0;max-width:100%;overflow-x:auto}
+.analytics-product-breakdown table{min-width:320px}
 @media(max-width:1200px){.analytics-dashboard-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1200px){.analytics-product-breakdown .grid2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.analytics-dashboard-heading,.analytics-section-heading{align-items:flex-start;flex-direction:column}.analytics-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.analytics-summary .stat:last-child{grid-column:1/-1}}
 @media(max-width:520px){.analytics-dashboard{padding:13px}.analytics-summary .stat{padding:12px}.analytics-dashboard-grid{gap:10px}}
 </style></head>
