@@ -1,0 +1,35 @@
+{
+  "name": "cigar-inventory-system",
+  "version": "1.0.0",
+  "description": "**CS445 Software Engineering Project**  \r **Project Status:** Development Prototype  \r **Repository:** [Natalie11x/cigar-inventory-system](https://github.com/Natalie11x/cigar-inventory-system)",
+  "main": "app.js",
+  "directories": {
+    "test": "test"
+  },
+ "scripts": {
+  "start": "vite",
+  "dev": "vite",
+  "build": "vite build",
+  "test": "node --test"
+
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Natalie11x/cigar-inventory-system.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Natalie11x/cigar-inventory-system/issues"
+  },
+  "homepage": "https://github.com/Natalie11x/cigar-inventory-system#readme",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "dexie": "^4.4.7"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2"
+  }
+}
