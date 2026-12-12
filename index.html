@@ -169,10 +169,11 @@ dialog{max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain
 <dialog id="employeeDialog" class="employee-dialog"><form id="employeeForm"><h3 id="employeeDialogTitle">Add employee</h3><div class="field"><label for="employeeName">Employee name *</label><input id="employeeName" autocomplete="off" required></div><div id="employeePinFields"><div class="field"><label for="employeePin">4-digit PIN *</label><input id="employeePin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"></div><div class="field"><label for="employeePinConfirm">Confirm PIN *</label><input id="employeePinConfirm" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"></div></div><div id="employeePermissionFields"><p class="muted">Select only the actions this employee may perform.</p><div id="employeePermissions" class="employee-permission-groups"></div></div><div id="employeeFormStatus" class="notice hidden" role="status" aria-live="polite"></div><div class="actions"><button type="button" class="secondary" id="cancelEmployee">Cancel</button><button type="submit" id="saveEmployeeButton">Save employee</button></div></form></dialog>
 
 
-<script src="product.js"></script>
-<script src="transactions.js"></script>
-<script src="employee-auth.js"></script>
-<script src="app.js"></script>
+<script src="/product.js"></script>
+<script src="/transactions.js"></script>
+<script src="/employee-auth.js"></script>
+<script src="/app.js"></script>
+<script type="module" src="/cloud-bootstrap.js"></script>
 
 </body>
 </html>
